@@ -39,7 +39,7 @@ strategy:
   # expected result of catching up (at that exchange's own bid/ask, after open + close fees)
   # is >= entry_min_net_pct.
   entry_min_net_pct: 0.3
-  lead_min_move_pct: 0.5
+  lead_min_move_pct: 0.3      # 0.3 sees more trades; measured break-even is ~0.7–1%
   lead_lookback_seconds: 30
   # Each exchange's usual premium over the internationals (rolling mean) and the samples
   # needed before it is trusted (30 = 5 minutes at 10 s ticks).

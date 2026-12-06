@@ -75,7 +75,7 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 
 **Open** a position only when ALL are true:
 1. The baseline is warm (≥ `baseline_min_samples`, default **30** ticks) and the international price is fresh.
-2. The leader moved ≥ `lead_min_move_pct` (default **0.5%**) within `lead_lookback_seconds` (default **30**), in the direction this exchange has to catch up.
+2. The leader moved ≥ `lead_min_move_pct` (default **0.3%**: more trades for testing, though below the measured ~0.7–1% break-even) within `lead_lookback_seconds` (default **30**), in the direction this exchange has to catch up.
 3. `expected_net_pct` ≥ `entry_min_net_pct` (default **0.3%**), after open + close fees.
 4. The condition holds for `entry_confirm_ticks` consecutive ticks on the same side (default **1** = enter on the first tick that passes).
 5. The quote is fresh and the book covers the trade size. The entry price is the **average fill walking the book levels** (not the best price), and the expected net is re-checked at that fill (exit also walked for the same quantity). The exchange's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**).

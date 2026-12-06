@@ -402,6 +402,7 @@ class PaperEngine:
             pos.id = await self.store.insert_position(pos)
         except Exception:
             log.exception("Failed to persist new position; not opening it")
+            opp.blocked = "could not save the position (database error)"
             return None
         # Mark immediately at the price we'd close at.
         self._mark(pos, view.local[opp.symbol][opp.exchange], view.now)

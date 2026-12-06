@@ -47,7 +47,8 @@ strategy:
   lead_lookback_seconds: 60
   # Each exchange's usual premium over the internationals (rolling mean) and the samples
   # needed before it is trusted (30 = 5 minutes at 10 s ticks).
-  baseline_window_minutes: 60
+  # 20 min: two instances agree soon after a restart; a 2-min lag still stays ~90% visible.
+  baseline_window_minutes: 20
   baseline_min_samples: 30
   entry_confirm_ticks: 1
   max_open_positions: 10

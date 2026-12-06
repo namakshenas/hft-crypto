@@ -12,11 +12,12 @@ catch up: go LONG there (buy at its ask, sell later at its bid). Mirror image: S
 
 Expected result if it catches up to its baseline, at that exchange's own bid/ask:
     target_mid          = fair * (1 + baseline_pct / 100)
-    long:  exit price   = target_mid * (bid / mid)      expected_gross = (exit - ask) / ask * 100
-    short: exit price   = target_mid * (ask / mid)      expected_gross = (bid - exit) / bid * 100
+    long:  exit price   = target_mid * (bid / mid)      expected_gross = (exit - entry) / entry * 100
+    short: exit price   = target_mid * (ask / mid)      expected_gross = (entry - exit) / entry * 100
     expected_net        = expected_gross - fees on 2 fills (open + close, one exchange)
-Entry and exit are average fills for the trade size (margin x leverage), walking the book, so a
-tiny best level can't make a signal look better than the trade would really be.
+Entry (ask for a long, bid for a short) and the bid/ask used for the exit are average fills for the
+trade size (margin x leverage), walking the book, so a tiny best level can't make a signal look
+better than the trade would really be.
 """
 from __future__ import annotations
 

@@ -64,7 +64,7 @@ export function EntryChart({ coins, opps, leadMin, entryMin }: { coins: string[]
                 <>
                   <span className={o.side === "long" ? "text-emerald-700" : "text-red-700"}>{o.side}</span> · <Ex name={o.exchange} className="text-foreground" />
                   {" · "}
-                  {ready ? (o.blocked ?? <span className="font-medium text-emerald-700">entry</span>)
+                  {ready ? (o.blocked ?? <span className="font-medium text-emerald-700">opened</span>)
                     : o.entry_price === null ? <span>book too thin for the trade size</span>
                     : <span title={`Leader ${pct(o.lead_move_pct)} vs ${pct(leadMin, 2, false)} needed; expected gross ${pct(o.expected_gross_pct)} vs ${pct(Number(o.fee_pct) + entryMin, 2, false)} needed`}>
                         leader {Math.round(lead * 100)}% · lag {Math.round(lag * 100)}%

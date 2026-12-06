@@ -111,7 +111,7 @@ export default function OpportunitiesPage() {
                 <TableCell className="p-1">
                   <div className={cn("num rounded-md px-2 py-1 font-semibold", netClass(o, entryMin))}>{pct(o.expected_net_pct)}</div>
                 </TableCell>
-                <TableCell className="text-xs text-muted-foreground">{o.blocked ?? <span className="font-medium text-emerald-700">entry</span>}</TableCell>
+                <TableCell className="text-xs text-muted-foreground">{o.blocked ?? <span className="font-medium text-emerald-700">opened</span>}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -145,7 +145,7 @@ export default function OpportunitiesPage() {
                     return (
                       <TableCell key={ex} className="p-1">
                         <div className={cn("num rounded-md px-2 py-1", netClass(o, entryMin))}
-                          title={`${o.side} · premium ${pct(o.premium_pct)} vs usual ${pct(o.baseline_pct)} · fair ${toman(o.fair)} · ${o.blocked ?? "entry"}`}>
+                          title={`${o.side} · premium ${pct(o.premium_pct)} vs usual ${pct(o.baseline_pct)} · fair ${toman(o.fair)} · ${o.blocked ?? "opened"}`}>
                           <div className="font-semibold">{pct(o.deviation_pct)}</div>
                           <div className="text-[11px] opacity-75">{pct(o.expected_net_pct)} net</div>
                         </div>

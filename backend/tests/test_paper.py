@@ -319,3 +319,14 @@ async def test_same_coin_on_several_exchanges_when_allowed(settings):
     again = sig(v, "1010", ex="wallex")                              # but never twice on one exchange
     await engine.on_tick(v, [again])
     assert len(engine.open) == 2 and again.blocked == "BTC already open on wallex"
+
+
+async def test_failed_save_does_not_open_and_says_why(settings):
+    class BrokenStore(MemoryStore):
+        async def insert_position(self, pos):
+            raise RuntimeError("db down")
+    engine = PaperEngine(settings, BrokenStore(), settings.local_exchanges)
+    v = view_at(T0, "999", "1000")
+    o = sig(v, "1010")
+    await engine.on_tick(v, [o])
+    assert not engine.open and o.blocked == "could not save the position (database error)"

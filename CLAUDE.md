@@ -49,7 +49,7 @@ QUOTE_STABLECOIN=USDT
 - **Local exchanges are the only trading venues.** Every simulated trade (open and close) happens on one local exchange, at its bid/ask, with its fees.
 - **International exchanges are the leaders, used for price reference only.** Never simulate a trade on an international exchange.
 - **Fair value per local exchange:** internationals converted at **that exchange's own USDT/TMN rate**, median across internationals (so its USDT premium is not counted as a coin premium).
-- **Premium:** `premium_pct = (local mid − fair) / fair × 100`. **Baseline** = its rolling mean (the exchange's usual premium for that coin, `baseline_window_minutes`, default **60**).
+- **Premium:** `premium_pct = (local mid − fair) / fair × 100`. **Baseline** = its rolling mean (the exchange's usual premium for that coin, `baseline_window_minutes`, default **20**).
 - **Lag:** `deviation_pct = premium_pct − baseline_pct` (< 0: below its usual level, has to catch up upwards; > 0: above).
 - **Leader move:** % change of the median international mid (in USDT) over `lead_lookback_seconds` (default **60**).
 
@@ -135,6 +135,7 @@ All pages sit behind the login (see Login below). Pages built with shadcn compon
 2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross at the fill price ÷ (round-trip fee + `entry_min_net_pct`), 0 when the book can't fill the trade size; a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
 4. **Health**: last update time and error count per exchange.
+5. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as entry rules, exit rules, risk limits, capital and trade size, order book, markets, plus a per-exchange table (capital, fees, round trip, gross needed, margin support, symbol names, request budget), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
 

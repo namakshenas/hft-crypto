@@ -14,6 +14,7 @@ const NAV = [
   { href: "/opportunities", label: "Opportunities" },
   { href: "/portfolio", label: "Paper portfolio" },
   { href: "/health", label: "Health" },
+  { href: "/settings", label: "Settings" },
 ];
 
 async function logout() {

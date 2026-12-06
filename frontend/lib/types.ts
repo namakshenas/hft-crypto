@@ -11,11 +11,20 @@ export interface Meta {
   min_net_spread_pct: Dec;
   fee_type: string;
   fees: Record<string, { maker: Dec; taker: Dec }>;
+  fee_report: { exchange: string; round_trip_fee_pct: Dec; gross_needed_pct: Dec }[];
+  symbol_fallbacks: Record<string, string[]>;
+  exchanges: Record<string, {
+    margin_long: "*" | string[];
+    margin_short: "*" | string[];
+    symbol_map: Record<string, string>;
+    max_requests_per_minute: number;
+  }>;
   paper: {
     starting_capital_tmn: Dec;
     capital_split: Record<string, Dec>;
     leverage: Dec;
     margin_per_trade_tmn: Dec;
+    maintenance_margin_rate: Dec;
   };
   strategy: {
     entry_min_net_pct: Dec;
@@ -29,6 +38,9 @@ export interface Meta {
     max_hold_minutes: number;
     max_book_spread_pct: Dec;
     one_position_per_coin: boolean;
+    baseline_min_samples: number;
+    depth_levels: number;
+    enforce_margin_support: boolean;
   };
 }
 

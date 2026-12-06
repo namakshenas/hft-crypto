@@ -168,9 +168,17 @@ async def meta():
                  for ex in c.local_names},
         "fee_type": p.fee_type,
         "fee_report": fee_report(s, c.local_names),
+        "symbol_fallbacks": s.symbol_fallbacks,
+        # Per local exchange, for the read-only Settings page.
+        "exchanges": {ex: {
+            "margin_long": s.exchange(ex).margin_long, "margin_short": s.exchange(ex).margin_short,
+            "symbol_map": s.exchange(ex).symbol_map,
+            "max_requests_per_minute": s.exchange(ex).max_requests_per_minute,
+        } for ex in c.local_names},
         "paper": {
             "starting_capital_tmn": p.starting_capital_tmn, "capital_split": p.capital_split,
             "leverage": p.leverage, "margin_per_trade_tmn": p.margin_per_trade_tmn,
+            "maintenance_margin_rate": p.maintenance_margin_rate,
         },
         "strategy": {
             "entry_min_net_pct": st.entry_min_net_pct, "lead_min_move_pct": st.lead_min_move_pct,
@@ -179,6 +187,8 @@ async def meta():
             "max_open_positions": st.max_open_positions, "cooldown_minutes": st.cooldown_minutes,
             "stop_loss_pct_of_margin": st.stop_loss_pct_of_margin, "max_hold_minutes": st.max_hold_minutes,
             "max_book_spread_pct": st.max_book_spread_pct, "one_position_per_coin": st.one_position_per_coin,
+            "baseline_min_samples": st.baseline_min_samples, "depth_levels": st.depth_levels,
+            "enforce_margin_support": st.enforce_margin_support,
         },
     })
 

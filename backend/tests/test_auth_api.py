@@ -58,6 +58,7 @@ def test_login_flow(client):
     meta = client.get("/api/meta").json()
     assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
+    assert meta["strategy"]["depth_levels"] == 20 and "maintenance_margin_rate" in meta["paper"]   # Settings page
     assert client.get("/api/portfolio").json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401

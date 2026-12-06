@@ -73,8 +73,8 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 1. `net_spread_pct` (after open + close fees on both legs) ≥ `entry_min_net_spread_pct` (default **0.5%**). With `entry_net_to_mean` (default on), the net measured only down to the spread's rolling mean (`gross − max(mean, exit_spread_pct) − fees`, where take-profit exits) must also clear it, so pairs with a persistent spread aren't entered for a loss.
 2. Spread z-score vs its rolling mean ≥ `entry_min_zscore` (default **2.0**, window `zscore_window` default **1 hour**). This skips pairs that are always priced differently.
 3. The condition holds for `entry_confirm_ticks` consecutive ticks (default **2** = 20 s).
-4. All quotes are fresh and order-book depth covers the trade size.
-5. No open position on the same coin + exchange pair; open positions < `max_open_positions` (default **5**); the pair is not in cooldown (`cooldown_minutes`, default **5** after its last close).
+4. All quotes are fresh and order-book depth covers the trade size. Entry prices are the **average fill walking the book levels** for the trade size (not the best price), and the net spread (and net to mean) is re-checked at those fill prices. Each leg's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**): wider books are too illiquid to trade or mark.
+5. No open position on the same coin on either exchange (legs never stack: one bad quote can't open several positions); open positions < `max_open_positions` (default **5**); the pair is not in cooldown (`cooldown_minutes`, default **5** after its last close).
 
 **Size:** `margin_per_trade_tmn` (default **10,000,000** Toman = 10% of capital) × leverage (default **10x**) = 100M Toman notional, split across the two legs as configured.
 
@@ -93,8 +93,8 @@ Fee check: each trade has 4 fills (open + close × 2 legs), charged on leveraged
 ### Real-time PnL
 Recalculate on every price tick (every 10 s) and push to the frontend over SSE.
 - **Unrealized PnL (open positions):** mark to market at the price you would close at right now:
-  - long leg: close at the local **bid**
-  - short leg: close at the local **ask**
+  - long leg: close at the local **bid** (average fill walking the bid levels for the position size)
+  - short leg: close at the local **ask** (average fill walking the ask levels)
   - subtract the estimated **close fees** for both legs (open fees are already paid)
   - show per leg and per position, in Toman and as % of margin
 - **Realized PnL (closed positions):** final PnL after all open and close fees.
@@ -199,7 +199,7 @@ git clone <repo-url> arbitrage && cd arbitrage && sudo bash deploy.sh
 
 ### Compose files
 - `docker-compose.yml`: development (db only is enough for `run.sh`).
-- `docker-compose.prod.yml`: `db`, `backend`, `frontend` (production build, `next start`), all with `restart: unless-stopped` and healthchecks. Expose only the frontend on port 80; the frontend proxies `/api` to the backend. DB data in a named volume.
+- `docker-compose.prod.yml`: `db`, `backend`, `frontend` (production build, `next start`), all with `restart: unless-stopped` and healthchecks. Expose only the frontend on port 80; the frontend proxies `/api` to the backend. DB data in a named volume. Container logs are rotated (10 MB × 3 per service).
 - `.env.example`: all settings with safe defaults: DB credentials, ports, API URL, the `LOCAL_EXCHANGES`, `INTERNATIONAL_EXCHANGES`, `COINS`, `QUOTE_STABLECOIN` lists, and `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SESSION_SECRET`, `SESSION_HOURS`.
 
 ## Coding rules

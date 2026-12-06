@@ -95,3 +95,40 @@ def build_view(
         if all_mids:
             view.fair[coin] = median(all_mids)
     return view
+
+
+# --------------------------------------------------------------------------- order-book fills
+
+Levels = "tuple[tuple[Decimal, Decimal], ...]"
+
+
+def fill_for_notional(levels, notional: Decimal) -> tuple[Decimal, Decimal] | None:
+    """Spend `notional` (quote currency) walking `levels` best-first.
+
+    Returns (average price, base quantity), or None if the levels can't absorb the whole size.
+    """
+    remaining = notional
+    qty = Decimal("0")
+    for price, size in levels:
+        take = min(size, remaining / price)
+        qty += take
+        remaining -= take * price
+        if remaining <= notional * Decimal("1e-12"):
+            return notional / qty, qty
+    return None
+
+
+def fill_for_qty(levels, qty: Decimal, fallback: Decimal) -> Decimal:
+    """Average price to trade `qty` base through `levels`. Without levels, `fallback` (the best
+    price); a remainder beyond the known levels is priced at the last (worst) level."""
+    if not levels:
+        return fallback
+    remaining, cost, last = qty, Decimal("0"), fallback
+    for price, size in levels:
+        take = min(size, remaining)
+        cost += take * price
+        remaining -= take
+        last = price
+        if remaining <= 0:
+            return cost / qty
+    return (cost + remaining * last) / qty

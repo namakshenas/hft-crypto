@@ -260,3 +260,91 @@ async def test_reset_clears_everything(engine):
     # and trading works again; ids restart at 1
     events = await open_one(engine, T0 + timedelta(minutes=30))
     assert [e.kind for e in events] == ["opened"] and next(iter(engine.open)) == 1
+
+
+# ---------------------------------------------------------------- order-book fills
+
+def book(ex, coin, bids, asks, ts=T0):
+    from app.adapters.base import quote_from_book
+    return quote_from_book(exchange=ex, symbol=coin, quote_ccy="TMN", bids=bids, asks=asks, levels=5, ts=ts)
+
+
+def test_fill_helpers_walk_the_book():
+    from app.pricing import fill_for_notional, fill_for_qty
+    levels = ((D("100"), D("1")), (D("110"), D("2")))
+    assert fill_for_notional(levels, D("100")) == (D("100"), D("1"))
+    px, qty = fill_for_notional(levels, D("320"))            # 1 @ 100 + 2 @ 110
+    assert qty == D("3") and px == D("320") / D("3")
+    assert fill_for_notional(levels, D("321")) is None        # more than the book holds
+    assert fill_for_qty(levels, D("2"), D("100")) == D("105")
+    assert fill_for_qty(levels, D("4"), D("100")) == (D("100") + D("220") + D("110")) / 4   # rest at worst level
+    assert fill_for_qty((), D("4"), D("99")) == D("99")
+
+
+def sol_view(ts, wallex_bids):
+    """The 12:50 event: a tiny Wallex bid far above the rest of a 3%-wide book."""
+    deep = [("17600000", "50"), ("17590000", "50")]
+    return MarketView(now=ts, local={"SOL": {
+        "bitpin": book("bitpin", "SOL", [("17580000", "50")], [("17594886", "1"), ("17600000", "50")], ts),
+        "wallex": book("wallex", "SOL", wallex_bids, [("18427998", "1.12"), ("18500000", "50")], ts),
+        "nobitex": book("nobitex", "SOL", [("17637224", "4")] + deep, [("17713006", "2"), ("17720000", "50")], ts),
+    }})
+
+
+def opp_from(view, a, b, z="8"):
+    qa, qb = view.local["SOL"][a], view.local["SOL"][b]
+    gross = (qb.bid - qa.ask) / qa.ask * 100
+    fee = round_trip_fee_pct(FEE, FEE)
+    return Opportunity(symbol="SOL", buy_exchange=a, sell_exchange=b, buy_ask=qa.ask, sell_bid=qb.bid,
+                       gross_pct=gross, fee_pct=fee, net_pct=gross - fee, flagged=True, zscore=D(z),
+                       mean_pct=D("0.5"), samples=100, expected_net_pct=gross - D("0.5") - fee)
+
+
+async def test_wallex_sol_artifact_is_not_traded(settings):
+    from dataclasses import replace
+    # Even with the width filter off, walking the book shows the 18,154,001 bid can't absorb the size.
+    s = replace(settings, strategy=replace(settings.strategy, max_book_spread_pct=D("100")))
+    eng = PaperEngine(s, MemoryStore(), ["bitpin", "wallex", "nobitex"])
+    bids = [("18154001", "0.0188"), ("17880000", "0.34"), ("17000000", "50")]
+    for i in range(3):
+        v = sol_view(T0 + timedelta(seconds=10 * i), bids)
+        o = opp_from(v, "bitpin", "wallex")
+        assert o.net_pct > 2                                   # looks great at the best prices
+        await eng.on_tick(v, [o])
+    assert not eng.open
+    assert o.blocked == "net at fill prices below entry"
+
+
+async def test_wide_book_blocks_entry(engine):
+    v = sol_view(T0, [("18154001", "50")])                     # deep bid, but book is 1.5% wide
+    o = opp_from(v, "bitpin", "wallex")
+    sizes = leg_sizes(D("10000000"), D("10"), D("0.5"))
+    assert engine.block_reason(o, v, sizes) == "wallex book too wide (1.51%)"
+
+
+async def test_one_position_per_coin_per_exchange(settings):
+    from dataclasses import replace
+    s = replace(settings, strategy=replace(settings.strategy, max_book_spread_pct=D("100")))
+    eng = PaperEngine(s, MemoryStore(), ["bitpin", "wallex", "nobitex"])
+    for i in range(2):
+        v = sol_view(T0 + timedelta(seconds=10 * i), [("18154001", "50")])
+        opps = [opp_from(v, "bitpin", "wallex"), opp_from(v, "nobitex", "wallex")]
+        await eng.on_tick(v, opps)
+    assert len(eng.open) == 1                                  # the second would stack the Wallex short
+    assert opps[1].blocked == "SOL already open on wallex"
+
+
+async def test_entry_and_marks_use_book_fill_prices(settings):
+    from dataclasses import replace
+    s = replace(settings, strategy=replace(settings.strategy, max_book_spread_pct=D("100")))
+    eng = PaperEngine(s, MemoryStore(), ["bitpin", "wallex", "nobitex"])
+    for i in range(2):
+        v = sol_view(T0 + timedelta(seconds=10 * i), [("18154001", "1"), ("18100000", "50")])
+        await eng.on_tick(v, [opp_from(v, "bitpin", "wallex")])
+    pos = next(iter(eng.open.values()))
+    # long 50M: 1 @ 17,594,886 then the rest @ 17,600,000 -> average just under 17.6M
+    assert D("17594886") < pos.entry_long_price < D("17600000")
+    assert D("18100000") < pos.entry_short_price < D("18154001")
+    assert pos.long_qty * pos.entry_long_price == pytest.approx(D("50000000"))
+    # closing the short buys ~2.76 SOL: 1.12 @ 18,427,998 and the rest @ 18,500,000
+    assert D("18427998") < pos.mark_short_ask < D("18500000")

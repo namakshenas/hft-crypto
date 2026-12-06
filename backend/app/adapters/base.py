@@ -32,6 +32,9 @@ class Quote:
     exchange_ts: datetime | None = None
     bid_depth: Decimal | None = None  # base quantity summed over the top N bid levels
     ask_depth: Decimal | None = None  # base quantity summed over the top N ask levels
+    # Top N levels [(price, qty), ...], best first, for fill prices that walk the book.
+    bid_levels: tuple[tuple[Decimal, Decimal], ...] = ()
+    ask_levels: tuple[tuple[Decimal, Decimal], ...] = ()
 
     @property
     def mid(self) -> Decimal:
@@ -107,6 +110,8 @@ def quote_from_book(
         exchange_ts=exchange_ts,
         bid_depth=sum((q for _, q in b[:n]), Decimal("0")),
         ask_depth=sum((q for _, q in a[:n]), Decimal("0")),
+        bid_levels=tuple(b[:n]),
+        ask_levels=tuple(a[:n]),
     )
 
 

@@ -15,7 +15,7 @@ from typing import Protocol
 
 from .config import Settings
 from .opportunities import Opportunity, gross_spread_pct
-from .pricing import HUNDRED, MarketView
+from .pricing import HUNDRED, MarketView, fill_for_notional, fill_for_qty
 
 log = logging.getLogger(__name__)
 ZERO = Decimal("0")
@@ -287,9 +287,7 @@ class PaperEngine:
             pos.stale = True
             return None
         pos.stale = False
-        pos.mark_long_bid, pos.mark_short_ask, pos.marked_at = qa.bid, qb.ask, view.now
-        pos._mark = mark_position(pos.long_qty, pos.short_qty, pos.entry_long_price, pos.entry_short_price,
-                                  qa.bid, qb.ask, self.s.fee(pos.long_exchange), self.s.fee(pos.short_exchange))
+        self._mark(pos, qa, qb, view.now)
         opp = by_key.get((pos.symbol, pos.long_exchange, pos.short_exchange))
         pos.current_spread_pct = opp.gross_pct if opp else gross_spread_pct(qa.ask, qb.bid)
 
@@ -309,6 +307,16 @@ class PaperEngine:
         if reason:
             return await self._close(pos, reason, view.now)
         return None
+
+    def _mark(self, pos: Position, qa, qb, now: datetime) -> None:
+        """Mark at the prices we'd get closing the whole size now: the long sells into the long
+        exchange's bids, the short buys back from the short exchange's asks (walking the book)."""
+        pos.mark_long_bid = fill_for_qty(qa.bid_levels, pos.long_qty, qa.bid)
+        pos.mark_short_ask = fill_for_qty(qb.ask_levels, pos.short_qty, qb.ask)
+        pos.marked_at = now
+        pos._mark = mark_position(pos.long_qty, pos.short_qty, pos.entry_long_price, pos.entry_short_price,
+                                  pos.mark_long_bid, pos.mark_short_ask,
+                                  self.s.fee(pos.long_exchange), self.s.fee(pos.short_exchange))
 
     async def _close(self, pos: Position, reason: str, now: datetime) -> Event:
         m = pos._mark
@@ -359,38 +367,73 @@ class PaperEngine:
             return "net to mean below entry"
         return None
 
-    def block_reason(self, opp: Opportunity, view: MarketView, sizes: LegSizes) -> str | None:
-        """Why a confirmed signal can't be opened right now (None = it can)."""
+    def plan_entry(self, opp: Opportunity, view: MarketView, sizes: LegSizes) -> tuple[str | None, dict | None]:
+        """Check a confirmed signal against the book and the portfolio.
+
+        Returns (reason it can't open, None) or (None, fills) where fills holds the average
+        prices and quantities from walking each order book for the trade size.
+        """
         st = self.s.strategy
-        pair = (opp.symbol, frozenset((opp.buy_exchange, opp.sell_exchange)))
-        if any(p.pair == pair for p in self.open.values()):
-            return "position already open on this pair"
+        legs = {opp.buy_exchange, opp.sell_exchange}
+        for p in self.open.values():   # one position per coin per exchange: never stack a leg
+            if p.symbol == opp.symbol and legs & {p.long_exchange, p.short_exchange}:
+                ex = sorted(legs & {p.long_exchange, p.short_exchange})[0]
+                return f"{opp.symbol} already open on {ex}", None
         if len(self.open) >= st.max_open_positions:
-            return "max open positions"
-        until = self.cooldown_until.get(pair)
+            return "max open positions", None
+        until = self.cooldown_until.get((opp.symbol, frozenset(legs)))
         if until and view.now < until:
-            return "cooldown"
+            return "cooldown", None
         if st.enforce_margin_support:
             if not self.s.exchange(opp.buy_exchange).supports("long", opp.symbol):
-                return f"{opp.buy_exchange} has no leveraged long for {opp.symbol}"
+                return f"{opp.buy_exchange} has no leveraged long for {opp.symbol}", None
             if not self.s.exchange(opp.sell_exchange).supports("short", opp.symbol):
-                return f"{opp.sell_exchange} has no short for {opp.symbol}"
+                return f"{opp.sell_exchange} has no short for {opp.symbol}", None
         books = view.local.get(opp.symbol, {})
         qa, qb = books.get(opp.buy_exchange), books.get(opp.sell_exchange)
         if qa is None or qb is None:
-            return "stale quote"
-        ask_depth = qa.ask_depth if qa.ask_depth is not None else qa.ask_qty
-        bid_depth = qb.bid_depth if qb.bid_depth is not None else qb.bid_qty
-        if ask_depth is None or ask_depth * qa.ask < sizes.long_notional:
-            return f"{opp.buy_exchange} ask depth too thin"
-        if bid_depth is None or bid_depth * qb.bid < sizes.short_notional:
-            return f"{opp.sell_exchange} bid depth too thin"
+            return "stale quote", None
+        for q in (qa, qb):
+            width = (q.ask - q.bid) / q.bid * HUNDRED
+            if width > st.max_book_spread_pct:
+                return f"{q.exchange} book too wide ({width:.2f}%)", None
+
+        long_fill = self._fill(qa.ask_levels, qa.ask, qa.ask_depth if qa.ask_depth is not None else qa.ask_qty, sizes.long_notional)
+        if long_fill is None:
+            return f"{opp.buy_exchange} ask depth too thin", None
+        short_fill = self._fill(qb.bid_levels, qb.bid, qb.bid_depth if qb.bid_depth is not None else qb.bid_qty, sizes.short_notional)
+        if short_fill is None:
+            return f"{opp.sell_exchange} bid depth too thin", None
+        (long_px, long_qty), (short_px, short_qty) = long_fill, short_fill
+        gross = gross_spread_pct(long_px, short_px)
+        net = gross - opp.fee_pct
+        if net < st.entry_min_net_spread_pct:
+            return "net at fill prices below entry", None
+        if st.entry_net_to_mean and opp.mean_pct is not None:
+            if gross - max(opp.mean_pct, st.exit_spread_pct) - opp.fee_pct < st.entry_min_net_spread_pct:
+                return "net to mean at fill prices below entry", None
+
         balances = self.exchange_balances()
         if balances.get(opp.buy_exchange, {}).get("free_margin", ZERO) < sizes.long_margin:
-            return f"not enough free margin on {opp.buy_exchange}"
+            return f"not enough free margin on {opp.buy_exchange}", None
         if balances.get(opp.sell_exchange, {}).get("free_margin", ZERO) < sizes.short_margin:
-            return f"not enough free margin on {opp.sell_exchange}"
-        return None
+            return f"not enough free margin on {opp.sell_exchange}", None
+        return None, {"long_price": long_px, "long_qty": long_qty, "short_price": short_px,
+                      "short_qty": short_qty, "gross_pct": gross, "net_pct": net}
+
+    @staticmethod
+    def _fill(levels, best: Decimal, depth: Decimal | None, notional: Decimal) -> tuple[Decimal, Decimal] | None:
+        """Average price and quantity for `notional`, walking the levels. Quotes without levels
+        (e.g. loaded from the database) fall back to the best price if the summed depth covers it."""
+        if levels:
+            return fill_for_notional(levels, notional)
+        if depth is None or depth * best < notional:
+            return None
+        return best, notional / best
+
+    def block_reason(self, opp: Opportunity, view: MarketView, sizes: LegSizes) -> str | None:
+        """Why a confirmed signal can't be opened right now (None = it can)."""
+        return self.plan_entry(opp, view, sizes)[0]
 
     async def _consider(self, opp: Opportunity, view: MarketView) -> Event | None:
         st = self.s.strategy
@@ -408,23 +451,23 @@ class PaperEngine:
             return None
         p = self.s.paper
         sizes = leg_sizes(p.margin_per_trade_tmn, p.leverage, p.long_leg_share)
-        opp.blocked = self.block_reason(opp, view, sizes)
+        opp.blocked, fills = self.plan_entry(opp, view, sizes)
         if opp.blocked:
             return None
-        return await self._open(opp, view, sizes)
+        return await self._open(opp, view, sizes, fills)
 
-    async def _open(self, opp: Opportunity, view: MarketView, sizes: LegSizes) -> Event | None:
+    async def _open(self, opp: Opportunity, view: MarketView, sizes: LegSizes, fills: dict) -> Event | None:
         p = self.s.paper
-        entry_long, entry_short = opp.buy_ask, opp.sell_bid
+        entry_long, entry_short = fills["long_price"], fills["short_price"]   # average fill prices
         long_liq, short_liq = liquidation_prices(entry_long, entry_short, p.leverage, p.maintenance_margin_rate)
         pos = Position(
             symbol=opp.symbol, long_exchange=opp.buy_exchange, short_exchange=opp.sell_exchange,
             leverage=p.leverage, margin_tmn=sizes.long_margin + sizes.short_margin,
             long_margin=sizes.long_margin, short_margin=sizes.short_margin,
             long_notional=sizes.long_notional, short_notional=sizes.short_notional,
-            long_qty=sizes.long_notional / entry_long, short_qty=sizes.short_notional / entry_short,
+            long_qty=fills["long_qty"], short_qty=fills["short_qty"],
             entry_long_price=entry_long, entry_short_price=entry_short,
-            entry_spread_pct=opp.gross_pct, entry_net_pct=opp.net_pct, entry_zscore=opp.zscore,
+            entry_spread_pct=fills["gross_pct"], entry_net_pct=fills["net_pct"], entry_zscore=opp.zscore,
             open_fee_long=sizes.long_notional * self.s.fee(opp.buy_exchange),
             open_fee_short=sizes.short_notional * self.s.fee(opp.sell_exchange),
             long_liq_price=long_liq, short_liq_price=short_liq,
@@ -438,16 +481,14 @@ class PaperEngine:
         # Mark immediately at the prices we'd close at.
         books = view.local[opp.symbol]
         qa, qb = books[opp.buy_exchange], books[opp.sell_exchange]
-        pos.mark_long_bid, pos.mark_short_ask, pos.marked_at = qa.bid, qb.ask, view.now
+        self._mark(pos, qa, qb, view.now)
         pos.current_spread_pct = opp.gross_pct
-        pos._mark = mark_position(pos.long_qty, pos.short_qty, entry_long, entry_short, qa.bid, qb.ask,
-                                  self.s.fee(pos.long_exchange), self.s.fee(pos.short_exchange))
         self.open[pos.id] = pos
         self.confirm.pop(opp.key, None)
         if self.first_opened_at is None:
             self.first_opened_at = view.now
-        log.info("Opened #%s %s long %s @ %s / short %s @ %s (net %.3f%%, z %s)", pos.id, pos.symbol,
-                 pos.long_exchange, entry_long, pos.short_exchange, entry_short, opp.net_pct, opp.zscore)
+        log.info("Opened #%s %s long %s @ %s / short %s @ %s (net at fills %.3f%%, z %.2f)", pos.id, pos.symbol,
+                 pos.long_exchange, round(entry_long), pos.short_exchange, round(entry_short), fills["net_pct"], opp.zscore)
         return Event("opened", pos.to_row())
 
     # ---- accounting

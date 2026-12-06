@@ -69,6 +69,7 @@ class StrategyConfig:
     depth_levels: int
     enforce_margin_support: bool
     entry_net_to_mean: bool = True
+    max_book_spread_pct: Decimal = Decimal("1")
 
 
 @dataclass(frozen=True)
@@ -199,6 +200,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         depth_levels=int(s.get("depth_levels", 5)),
         enforce_margin_support=bool(s.get("enforce_margin_support", True)),
         entry_net_to_mean=bool(s.get("entry_net_to_mean", True)),
+        max_book_spread_pct=D(s.get("max_book_spread_pct", "1")),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

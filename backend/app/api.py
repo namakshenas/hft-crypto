@@ -22,6 +22,8 @@ from .opportunities import fee_report
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
+# One INFO line per HTTP request (~90 every 10 s) is noise; errors still surface as adapter warnings.
+logging.getLogger("httpx").setLevel(os.getenv("HTTP_LOG_LEVEL", "WARNING"))
 
 settings = load_settings()
 if len(settings.session_secret) < 32:

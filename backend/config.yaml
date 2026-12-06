@@ -50,6 +50,9 @@ strategy:
   # (gross - mean). With this on, entry also needs  gross - max(mean, exit_spread_pct) - fees
   # >= entry_min_net_spread_pct, so pairs with a persistent spread aren't entered for a loss.
   entry_net_to_mean: true
+  # Skip a leg whose own bid/ask gap is wider than this (%): an illiquid book whose prices
+  # can't be traded at size and can't be marked reliably.
+  max_book_spread_pct: 1.0
 
 
 # Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange.

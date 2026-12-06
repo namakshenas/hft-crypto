@@ -52,7 +52,7 @@ export default function OpportunitiesPage() {
     <>
       <PageTitle title="Opportunities">
         <span className="text-xs text-muted-foreground">
-          Net = gross spread − {meta.fee_type} fees on 4 fills (open + close, both legs). Entry needs net ≥ {pct(entryMin, 2, false)} (also measured only to the spread&apos;s rolling mean, where take-profit exits) and z ≥ {num(meta.strategy.entry_min_zscore, 1)} for {meta.strategy.entry_confirm_ticks} ticks.
+          Net = gross spread − {meta.fee_type} fees on 4 fills (open + close, both legs). Entry needs net ≥ {pct(entryMin, 2, false)} (also measured only to the spread&apos;s rolling mean, where take-profit exits) and z ≥ {num(meta.strategy.entry_min_zscore, 1)} for {meta.strategy.entry_confirm_ticks} tick{meta.strategy.entry_confirm_ticks === 1 ? "" : "s"}.
         </span>
       </PageTitle>
 

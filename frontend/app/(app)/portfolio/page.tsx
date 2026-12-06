@@ -202,7 +202,7 @@ export default function PortfolioPage() {
       <PageTitle title="Paper portfolio">
         <span className="text-xs text-muted-foreground">
           Paper money only. {num(meta.paper.leverage, 0)}x, {toman(meta.paper.margin_per_trade_tmn)} TMN margin per trade.
-          Open: net ≥ {pct(st.entry_min_net_spread_pct, 2, false)}, z ≥ {num(st.entry_min_zscore, 1)}, {st.entry_confirm_ticks} ticks.
+          Open: net ≥ {pct(st.entry_min_net_spread_pct, 2, false)}, z ≥ {num(st.entry_min_zscore, 1)}, {st.entry_confirm_ticks} tick{st.entry_confirm_ticks === 1 ? "" : "s"}.
           Close: back to mean, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin, {st.max_hold_minutes} min max, or liquidation.
         </span>
         <ResetButton />

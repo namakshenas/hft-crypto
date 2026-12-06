@@ -72,11 +72,11 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 **Open** a position only when ALL are true:
 1. `net_spread_pct` (after open + close fees on both legs) ≥ `entry_min_net_spread_pct` (default **0.3%**). With `entry_net_to_mean` (default on), the net measured only down to the spread's rolling mean (`gross − max(mean, exit_spread_pct) − fees`, where take-profit exits) must also clear it, so pairs with a persistent spread aren't entered for a loss.
 2. Spread z-score vs its rolling mean ≥ `entry_min_zscore` (default **2.0**, window `zscore_window` default **1 hour**). This skips pairs that are always priced differently.
-3. The condition holds for `entry_confirm_ticks` consecutive ticks (default **2** = 20 s).
+3. The condition holds for `entry_confirm_ticks` consecutive ticks (default **1** = enter on the first tick that passes; set 2+ to wait for confirmation).
 4. All quotes are fresh and order-book depth covers the trade size. Entry prices are the **average fill walking the book levels** for the trade size (not the best price), and the net spread (and net to mean) is re-checked at those fill prices. Each leg's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**): wider books are too illiquid to trade or mark.
 5. No open position on the same coin on either exchange (legs never stack: one bad quote can't open several positions); open positions < `max_open_positions` (default **5**); the pair is not in cooldown (`cooldown_minutes`, default **5** after its last close).
 
-**Size:** `margin_per_trade_tmn` (default **10,000,000** Toman = 10% of capital) × leverage (default **10x**) = 100M Toman notional, split across the two legs as configured.
+**Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of capital) × leverage (default **10x**) = 50M Toman notional (25M per leg at an even split; smaller trades fit thin local order books).
 
 **Close** at the first of:
 - **Take profit:** spread is back to its rolling mean (or below `exit_spread_pct`) AND PnL after all fees (open fees already paid + estimated close fees) > 0.

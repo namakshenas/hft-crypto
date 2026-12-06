@@ -40,11 +40,10 @@ if ! docker info >/dev/null 2>&1; then
   docker info >/dev/null 2>&1 || die "The Docker engine is not running. Start Docker Desktop (or your Docker daemon) and re-run."
 fi
 command -v npm >/dev/null || die "Node.js + npm are required"
-PY=""
-for c in python3.12 python3; do
-  if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)'; then PY="$c"; break; fi
-done
-[ -n "$PY" ] || die "Python 3.12+ is required"
+# uv manages the backend's Python and packages (it downloads Python 3.12 itself if missing).
+[ -x "$HOME/.local/bin/uv" ] && export PATH="$HOME/.local/bin:$PATH"
+command -v uv >/dev/null || die "uv is required. Install it with:
+       curl -LsSf https://astral.sh/uv/install.sh | sh     (or: brew install uv)"
 
 # ---- database
 say "Starting the database"
@@ -60,13 +59,8 @@ echo
 [ "$(docker inspect --format '{{.State.Health.Status}}' "$DB_ID")" = "healthy" ] || die "Database did not become healthy (docker compose logs db)"
 
 # ---- backend deps (the backend applies schema.sql itself on startup)
-if [ ! -x backend/.venv/bin/python ]; then
-  say "Creating backend/.venv"
-  "$PY" -m venv backend/.venv
-fi
-say "Installing backend requirements"
-backend/.venv/bin/pip install -q --upgrade pip
-backend/.venv/bin/pip install -q -r backend/requirements-dev.txt
+say "Syncing backend packages (uv)"
+(cd backend && uv sync --quiet)   # creates backend/.venv from uv.lock, dev tools included
 
 # ---- frontend deps
 if [ ! -d frontend/node_modules ]; then

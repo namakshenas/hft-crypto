@@ -11,7 +11,7 @@ The full spec is in [CLAUDE.md](CLAUDE.md).
 ```bash
 ./run.sh                 # dev: db in Docker, backend + frontend with hot reload
 sudo bash deploy.sh      # production on Ubuntu 22.04 (installs Docker if needed)
-cd backend && .venv/bin/pytest   # tests
+cd backend && uv run pytest     # tests
 ```
 
 - Frontend: http://localhost:3000 (login `admin` / `change-me` in dev)

@@ -25,7 +25,7 @@ QUOTE_STABLECOIN=USDT
 - Not every coin is listed on every exchange. Skip missing pairs; never crash on them.
 
 ## Stack
-- Backend: Python 3.12, asyncio, `httpx`, FastAPI
+- Backend: Python 3.12, asyncio, `httpx`, FastAPI. Packages managed with **uv** (never pip): dependencies in `backend/pyproject.toml`, exact versions in `backend/uv.lock` (commit it). Add a package with `cd backend && uv add <pkg>` (`uv add --dev` for test tools).
 - International exchanges: `ccxt`
 - Local exchanges: one small adapter per exchange (public REST endpoints)
 - DB: PostgreSQL + TimescaleDB, accessed with `asyncpg` and plain SQL (no ORM). Schema in one `backend/schema.sql`, applied at startup with `CREATE ... IF NOT EXISTS` (idempotent). Any later change to an existing table is added to `schema.sql` as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
@@ -171,7 +171,7 @@ deploy.sh
 ## Commands
 - Development: `./run.sh`
 - Production (Ubuntu 22.04 server): `sudo bash deploy.sh`
-- Backend tests: `cd backend && pytest`
+- Backend tests: `cd backend && uv run pytest`
 
 ## Run scripts (required deliverables)
 Both live in the project root and must work on a fresh clone.
@@ -179,7 +179,7 @@ Both live in the project root and must work on a fresh clone.
 ### `run.sh` (development)
 - Copies `.env.example` to `.env` if `.env` is missing.
 - Starts only the database in Docker (`docker compose up -d db`) and waits until it's healthy.
-- Creates/uses `backend/.venv`, installs requirements (the backend applies `schema.sql` itself on startup).
+- Runs `uv sync` in `backend/` (creates `backend/.venv` from `uv.lock`; uv fetches Python 3.12 if missing). The backend applies `schema.sql` itself on startup.
 - Runs the backend with hot reload (`uvicorn ... --reload`) and the frontend with `npm run dev`, in parallel.
 - Ctrl+C stops both processes cleanly (use `trap`).
 - Prints the URLs: frontend `http://localhost:3000`, API `http://localhost:8000/docs`.

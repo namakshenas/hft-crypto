@@ -58,7 +58,7 @@ def test_login_flow(client):
     meta = client.get("/api/meta").json()
     assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
-    assert client.get("/api/portfolio").json()["totals"]["equity"] == "100000000"
+    assert client.get("/api/portfolio").json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401
 
@@ -89,4 +89,4 @@ def test_paper_reset_needs_session_and_confirm(client):
     assert client.post("/api/paper/reset").status_code == 400
     assert client.post("/api/paper/reset", data={"confirm": "RESET"}).status_code == 400   # form post
     r = client.post("/api/paper/reset", json={"confirm": "RESET"})
-    assert r.status_code == 200 and r.json()["totals"]["equity"] == "100000000"
+    assert r.status_code == 200 and r.json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)

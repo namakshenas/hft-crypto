@@ -173,10 +173,17 @@ def load_settings(config_path: Path | None = None) -> Settings:
             log.warning("No config.yaml entry for local exchange %r: fees default to 0", name)
 
     p = cfg.get("paper") or {}
-    capital = D(p.get("starting_capital_tmn", 100_000_000))
+    per_exchange = D(p.get("capital_per_exchange_tmn") or 0)
+    if per_exchange > 0:
+        # Every local exchange starts with the same amount; the total follows the .env list.
+        capital = per_exchange * len(locals_)
+        split = {ex: per_exchange for ex in locals_}
+    else:
+        capital = D(p.get("starting_capital_tmn", 100_000_000))
+        split = _capital_split(p.get("capital_split") or {}, locals_, capital)
     paper = PaperConfig(
         starting_capital_tmn=capital,
-        capital_split=_capital_split(p.get("capital_split") or {}, locals_, capital),
+        capital_split=split,
         leverage=D(p.get("leverage", 10)),
         margin_per_trade_tmn=D(p.get("margin_per_trade_tmn", 5_000_000)),
         maintenance_margin_rate=D(p.get("maintenance_margin_rate", "0.005")),

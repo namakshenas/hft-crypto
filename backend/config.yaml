@@ -18,9 +18,12 @@ symbol_fallbacks:
   GRAM: [TON]
 
 paper:
+  # Starting capital of EACH local exchange (total = this x the number of LOCAL_EXCHANGES).
+  # Set to 0 to use starting_capital_tmn + capital_split below instead.
+  capital_per_exchange_tmn: 100000000
   starting_capital_tmn: 100000000
-  # Share of capital per local exchange. Missing exchanges get an equal split
-  # of whatever is left; leave empty for an equal split across all locals.
+  # Share of starting_capital_tmn per local exchange (only when capital_per_exchange_tmn is 0).
+  # Missing exchanges get an equal split of whatever is left; empty = equal split.
   capital_split: {}
   leverage: 10
   # Margin per position; x leverage = notional, all on ONE local exchange.

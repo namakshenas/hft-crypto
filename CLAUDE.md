@@ -5,7 +5,7 @@ Lead-lag ("follower") trading web app. It compares crypto prices across Iranian 
 
 - Currency: **Toman (TMN)**. Display with thousands separators (e.g. `12,345,678`).
 - Fetch interval: **10 seconds**.
-- Test capital: **100,000,000 Toman** (paper money only, no real trading).
+- Test capital: **100,000,000 Toman per local exchange** (400M with 4 locals; paper money only, no real trading).
 - Keep it simple. No time-series charts. The UI is mainly live tables.
 - UI language: **English only, left-to-right (LTR)**. Gregorian dates. No RTL, no Persian text.
 
@@ -65,7 +65,7 @@ Measured on stored data (Dec 2026): Tabdeal and Bitpin follow within ~10–20 s,
 
 ## Paper trading
 - Strategy: **follower, one exchange per position.** Leader up + local lagging below → long there; leader down + local lagging above → short there. **10x** leverage (config). Never a second leg, never a hedge.
-- Capital: 100M Toman, split across the 4 local exchanges (config, default equal split). A position uses the capital of its own exchange.
+- Capital: `capital_per_exchange_tmn` (default **100M Toman**) on each local exchange, so the total follows `LOCAL_EXCHANGES` (setting it to 0 falls back to `starting_capital_tmn` + `capital_split`). A position uses the capital of its own exchange.
 - Apply **open and close fees of that local exchange** (2 fills per trade).
 - Track per position: exchange, side, entry/exit price, qty, notional, margin, fees, PnL in Toman, estimated liquidation price, plus the leader move, lag and expected net at entry.
 - If the estimated liquidation price is hit, close the position as liquidated (it loses its whole margin).
@@ -82,7 +82,7 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 6. The exchange allows a leveraged long / a short for that coin (`margin_long` / `margin_short`, enforced by `enforce_margin_support`).
 7. **One position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); open positions < `max_open_positions` (default **5**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
 
-**Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of capital) × leverage (default **10x**) = 50M Toman notional, all on one exchange.
+**Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of one exchange's capital) × leverage (default **10x**) = 50M Toman notional, all on one exchange.
 
 **Close** at the first of:
 - **Take profit:** the exchange has caught up (lag back to ≥ 0 for a long, ≤ 0 for a short) AND PnL after all fees (open fee already paid + estimated close fee) > 0.
@@ -106,12 +106,12 @@ Recalculate on every price tick (every 10 s) and push to the frontend over SSE.
   - subtract the estimated **close fee** (the open fee is already paid)
   - show per position, in Toman and as % of margin
 - **Realized PnL (closed positions):** final PnL after the open and the close fee.
-- **Portfolio totals:** equity = 100M starting capital + realized PnL + unrealized PnL; also show total fees paid, used margin, free margin, and per-exchange balances.
+- **Portfolio totals:** equity = starting capital (100M × local exchanges) + realized PnL + unrealized PnL; also show total fees paid, used margin, free margin, and per-exchange balances.
 - If a position's price is stale, keep its last value and mark it "stale" in the UI.
 
 ## Config (`backend/config.yaml`)
 Exchange and coin **lists** live in `.env` (see above). Per-exchange details, keyed by the exchange names from `.env`, live here:
-- fetch interval, stale threshold, board threshold (`min_net_spread_pct`), leverage, capital split, margin per trade
+- fetch interval, stale threshold, board threshold (`min_net_spread_pct`), leverage, capital per exchange (or capital split), margin per trade
 - the strategy numbers above (`strategy:` section)
 - per-exchange fees: `maker`, `taker` (placeholder values, **verify on each exchange before relying on them**)
 - whether each local exchange supports leverage/shorting per coin

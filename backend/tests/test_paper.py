@@ -290,3 +290,19 @@ async def test_tiny_best_level_is_not_traded(engine):
     assert o.expected_net_pct > D("0.3")
     await engine.on_tick(v, [o])
     assert not engine.open and o.blocked == "expected net at fill prices below entry"
+
+
+def test_capital_per_exchange_gives_each_local_the_same_amount(tmp_path):
+    from app.config import load_settings
+    from .conftest import TEST_CONFIG
+    p = tmp_path / "config.yaml"
+    p.write_text(TEST_CONFIG.replace("starting_capital_tmn: 100000000",
+                                     "capital_per_exchange_tmn: 100000000\n  starting_capital_tmn: 100000000"))
+    s = load_settings(p)
+    assert s.paper.starting_capital_tmn == D("400000000")             # 4 local exchanges x 100M
+    assert all(s.capital_for(ex) == D("100000000") for ex in s.local_exchanges)
+
+
+def test_capital_split_of_the_total_without_per_exchange(settings):
+    assert settings.paper.starting_capital_tmn == D("100000000")
+    assert settings.capital_for("nobitex") == D("25000000")

@@ -32,6 +32,23 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
 fi
 command -v openssl >/dev/null || apt-get install -y openssl
 
+# ---- disk: small servers (10 GB) fit, but keep the build headroom and cap system logs
+free_mb() { df -Pm / | awk 'NR==2 {print $4}'; }
+# Leftovers from earlier builds go first, so this run has room to build.
+docker builder prune -af >/dev/null 2>&1 || true
+apt-get clean >/dev/null 2>&1 || true
+if [ ! -f /etc/systemd/journald.conf.d/size.conf ]; then
+  mkdir -p /etc/systemd/journald.conf.d
+  printf '[Journal]\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/size.conf
+  systemctl restart systemd-journald 2>/dev/null || true
+  journalctl --vacuum-size=200M >/dev/null 2>&1 || true
+fi
+FREE="$(free_mb)"
+say "Free disk: ${FREE} MB"
+if [ "$FREE" -lt 2500 ]; then
+  die "Only ${FREE} MB free on /. A build needs ~2.5 GB of headroom (images ~2.3 GB + build cache). Free some space (docker system df, apt-get autoremove) and re-run."
+fi
+
 # ---- .env
 set_kv() {  # set_kv KEY VALUE  (values are hex/alphanumeric, safe for sed)
   if grep -q "^$1=" .env; then
@@ -73,7 +90,10 @@ for _ in $(seq 1 60); do
   sleep 3
 done
 docker compose -f "$COMPOSE_FILE" ps
+# Drop old image layers and the build cache (the cache alone can hold 1-2 GB).
 docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -af >/dev/null 2>&1 || true
+say "Free disk after deploy: $(free_mb) MB"
 
 HTTP_PORT="$(get_kv HTTP_PORT)"; HTTP_PORT="${HTTP_PORT:-80}"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"; IP="${IP:-localhost}"

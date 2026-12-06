@@ -17,6 +17,14 @@ cd backend && .venv/bin/pytest   # tests
 - Frontend: http://localhost:3000 (login `admin` / `change-me` in dev)
 - API docs: http://localhost:8000/docs
 
+### Server size
+
+10 GB of disk is enough. Steady state is about 7 GB: Ubuntu ~4 GB, Docker images ~2.3 GB
+(TimescaleDB 1.8 GB, backend 0.3 GB, frontend 0.2 GB), database under 1 GB (quotes kept 7 days,
+compressed after 1). A build needs ~2.5 GB of headroom on top; `deploy.sh` checks for it, prunes the
+build cache afterwards, rotates container logs and caps the system journal at 200 MB.
+2 GB RAM is recommended: the frontend build on the server is the memory peak.
+
 ## Configuration
 
 - `.env`: exchange and coin lists, DB, login. Change a list and restart. Nothing else is needed.

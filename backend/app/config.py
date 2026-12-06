@@ -187,7 +187,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     s = cfg.get("strategy") or {}
     strategy = StrategyConfig(
-        entry_min_net_spread_pct=D(s.get("entry_min_net_spread_pct", "0.5")),
+        entry_min_net_spread_pct=D(s.get("entry_min_net_spread_pct", "0.3")),
         entry_min_zscore=D(s.get("entry_min_zscore", "2.0")),
         zscore_window_minutes=int(s.get("zscore_window_minutes", 60)),
         zscore_min_samples=int(s.get("zscore_min_samples", 30)),

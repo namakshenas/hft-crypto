@@ -30,7 +30,7 @@ paper:
   fee_type: taker
 
 strategy:
-  entry_min_net_spread_pct: 0.5
+  entry_min_net_spread_pct: 0.3
   entry_min_zscore: 2.0
   zscore_window_minutes: 60
   # Minimum samples in the window before a z-score is trusted.

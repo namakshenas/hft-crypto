@@ -70,7 +70,7 @@ For each coin and each ordered pair of local exchanges (A, B):
 Evaluate on every price tick (every 10 s). All numbers are defaults in `config.yaml`.
 
 **Open** a position only when ALL are true:
-1. `net_spread_pct` (after open + close fees on both legs) ≥ `entry_min_net_spread_pct` (default **0.5%**). With `entry_net_to_mean` (default on), the net measured only down to the spread's rolling mean (`gross − max(mean, exit_spread_pct) − fees`, where take-profit exits) must also clear it, so pairs with a persistent spread aren't entered for a loss.
+1. `net_spread_pct` (after open + close fees on both legs) ≥ `entry_min_net_spread_pct` (default **0.3%**). With `entry_net_to_mean` (default on), the net measured only down to the spread's rolling mean (`gross − max(mean, exit_spread_pct) − fees`, where take-profit exits) must also clear it, so pairs with a persistent spread aren't entered for a loss.
 2. Spread z-score vs its rolling mean ≥ `entry_min_zscore` (default **2.0**, window `zscore_window` default **1 hour**). This skips pairs that are always priced differently.
 3. The condition holds for `entry_confirm_ticks` consecutive ticks (default **2** = 20 s).
 4. All quotes are fresh and order-book depth covers the trade size. Entry prices are the **average fill walking the book levels** for the trade size (not the best price), and the net spread (and net to mean) is re-checked at those fill prices. Each leg's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**): wider books are too illiquid to trade or mark.

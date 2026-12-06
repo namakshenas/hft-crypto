@@ -17,6 +17,14 @@ cd backend && .venv/bin/pytest   # tests
 - Frontend: http://localhost:3000 (login `admin` / `change-me` in dev)
 - API docs: http://localhost:8000/docs
 
+### First deploy and `.env`
+
+You don't need to create `.env`: on the first run `deploy.sh` copies `.env.example` and fills in a
+random database password, admin password and session secret, then prints the login once.
+To change settings first (coins, exchanges, `HTTP_PORT`, `ADMIN_USERNAME`), clone, then
+`cp .env.example .env`, edit it, and run `sudo bash deploy.sh`; any default password or secret
+left in it is still replaced. After that, edit `.env` and re-run `deploy.sh` to apply changes.
+
 ### Server size
 
 10 GB of disk is enough. Steady state is about 7 GB: Ubuntu ~4 GB, Docker images ~2.3 GB

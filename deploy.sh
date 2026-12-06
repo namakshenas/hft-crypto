@@ -67,7 +67,21 @@ if [ ! -f .env ]; then
   set_kv POSTGRES_HOST db
   set_kv BACKEND_URL http://backend:8000
 fi
-# Replace development defaults (never the DB password of an existing install).
+# Replace development defaults (never the DB password of an existing install: Postgres only
+# reads it when the data volume is first created, so changing it later would lock the app out).
+PROJECT="$(docker compose -f "$COMPOSE_FILE" config 2>/dev/null | awk '/^name:/ {print $2; exit}')"
+db_volume_exists() {
+  [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" \
+          --filter "label=com.docker.compose.volume=db-data" 2>/dev/null)" ]
+}
+DB_PW="$(get_kv POSTGRES_PASSWORD)"
+if [ -z "$DB_PW" ] || [ "$DB_PW" = "arb-dev-password" ]; then
+  if db_volume_exists; then
+    say "Note: the database keeps the default password from .env.example (an existing install; it is not reachable outside Docker)."
+  else
+    set_kv POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+  fi
+fi
 if [ -z "$(get_kv ADMIN_PASSWORD)" ] || [ "$(get_kv ADMIN_PASSWORD)" = "change-me" ]; then
   NEW_LOGIN="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
   set_kv ADMIN_PASSWORD "$NEW_LOGIN"

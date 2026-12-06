@@ -50,7 +50,7 @@ strategy:
   baseline_window_minutes: 60
   baseline_min_samples: 30
   entry_confirm_ticks: 1
-  max_open_positions: 5
+  max_open_positions: 10
   # true: one position per coin across all exchanges (one leader move, one bet).
   # false: the same coin may be open on several exchanges at once (one per coin and exchange).
   one_position_per_coin: false

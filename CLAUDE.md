@@ -6,7 +6,7 @@ Lead-lag ("follower") trading web app. It compares crypto prices across Iranian 
 - Currency: **Toman (TMN)**. Display with thousands separators (e.g. `12,345,678`).
 - Fetch interval: **10 seconds**.
 - Test capital: **100,000,000 Toman per local exchange** (400M with 4 locals; paper money only, no real trading).
-- Keep it simple. No time-series charts. The UI is mainly live tables.
+- Keep it simple. No time-series charts. The UI is mainly live tables (plus one live bar chart on Opportunities).
 - UI language: **English only, left-to-right (LTR)**. Gregorian dates. No RTL, no Persian text.
 
 ## Exchanges and coins (defined in `.env`)
@@ -82,7 +82,7 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 4. The condition holds for `entry_confirm_ticks` consecutive ticks on the same side (default **1** = enter on the first tick that passes).
 5. The quote is fresh and the book covers the trade size. The entry price is the **average fill walking the book levels** (not the best price), and the expected net is re-checked at that fill (exit also walked for the same quantity). The exchange's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**).
 6. The exchange allows a leveraged long / a short for that coin (`margin_long` / `margin_short`, enforced by `enforce_margin_support`).
-7. Never two positions on the same coin and exchange. With `one_position_per_coin: true` also only **one position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); the default is **false** (the same coin may be open on several exchanges at once); open positions < `max_open_positions` (default **5**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
+7. Never two positions on the same coin and exchange. With `one_position_per_coin: true` also only **one position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); the default is **false** (the same coin may be open on several exchanges at once); open positions < `max_open_positions` (default **10**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
 
 **Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of one exchange's capital) × leverage (default **10x**) = 50M Toman notional, all on one exchange.
 
@@ -132,11 +132,11 @@ Exchange and coin **lists** live in `.env` (see above). Per-exchange details, ke
 ## Frontend (minimal)
 All pages sit behind the login (see Login below). Pages built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner):
 1. **Live prices**: coin × exchange table in Toman (locals + synthetic internationals).
-2. **Opportunities**: a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin), plus a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net.
+2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross ÷ (round-trip fee + `entry_min_net_pct`); a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
 4. **Health**: last update time and error count per exchange.
 
-No charting library unless explicitly asked.
+No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
 
 ### Login
 - A simple login page (`/login`) with username + password. One user, defined in `.env`:

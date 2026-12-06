@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Ex, PageTitle, Section, Waiting } from "@/components/common";
+import { EntryChart } from "@/components/entry-chart";
 import { useLive } from "@/components/live-provider";
 import { pct, signClass, toman } from "@/lib/format";
 import type { Opportunity } from "@/lib/types";
@@ -63,44 +64,10 @@ export default function OpportunitiesPage() {
       </PageTitle>
 
       <Section
-        title="Lag matrix"
-        description="Per coin and exchange: lag versus its usual premium over the internationals (negative = below, has to catch up upwards), expected net below."
+        title="Closest to entry"
+        description={`Per coin, its best exchange: the weaker of leader move vs ${pct(st.lead_min_move_pct, 2, false)} and expected gross vs fees + ${pct(entryMin, 2, false)}. A position opens when a bar crosses the line.`}
       >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Coin</TableHead>
-              <TableHead className="text-right" title={`International move over the last ${st.lead_lookback_seconds} s`}>Leader {st.lead_lookback_seconds}s</TableHead>
-              {locals.map((ex) => <TableHead key={ex} className="text-right"><Ex name={ex} /></TableHead>)}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {meta.coins.map((coin) => {
-              const lead = leader.get(coin) ?? null;
-              return (
-                <TableRow key={coin}>
-                  <TableCell className="font-semibold">{coin}</TableCell>
-                  <TableCell className={cn("num", signClass(lead))}>{pct(lead)}</TableCell>
-                  {locals.map((ex) => {
-                    const o = byKey.get(`${coin}|${ex}`);
-                    if (!o) return <TableCell key={ex} className="num text-muted-foreground">n/a</TableCell>;
-                    if (o.deviation_pct === null)
-                      return <TableCell key={ex} className="num text-xs text-muted-foreground">{o.fair === null ? "no ref" : "warming up"}</TableCell>;
-                    return (
-                      <TableCell key={ex} className="p-1">
-                        <div className={cn("num rounded-md px-2 py-1", netClass(o, entryMin))}
-                          title={`${o.side} · premium ${pct(o.premium_pct)} vs usual ${pct(o.baseline_pct)} · fair ${toman(o.fair)} · ${o.blocked ?? "entry"}`}>
-                          <div className="font-semibold">{pct(o.deviation_pct)}</div>
-                          <div className="text-[11px] opacity-75">{pct(o.expected_net_pct)} net</div>
-                        </div>
-                      </TableCell>
-                    );
-                  })}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+        <EntryChart coins={meta.coins} opps={opps} leadMin={Number(st.lead_min_move_pct)} entryMin={entryMin} />
       </Section>
 
       <Section
@@ -145,6 +112,47 @@ export default function OpportunitiesPage() {
                 <TableCell className="text-xs text-muted-foreground">{o.blocked ?? <span className="font-medium text-emerald-700">entry</span>}</TableCell>
               </TableRow>
             ))}
+          </TableBody>
+        </Table>
+      </Section>
+
+      <Section
+        title="Lag matrix"
+        description="Per coin and exchange: lag versus its usual premium over the internationals (negative = below, has to catch up upwards), expected net below."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Coin</TableHead>
+              <TableHead className="text-right" title={`International move over the last ${st.lead_lookback_seconds} s`}>Leader {st.lead_lookback_seconds}s</TableHead>
+              {locals.map((ex) => <TableHead key={ex} className="text-right"><Ex name={ex} /></TableHead>)}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {meta.coins.map((coin) => {
+              const lead = leader.get(coin) ?? null;
+              return (
+                <TableRow key={coin}>
+                  <TableCell className="font-semibold">{coin}</TableCell>
+                  <TableCell className={cn("num", signClass(lead))}>{pct(lead)}</TableCell>
+                  {locals.map((ex) => {
+                    const o = byKey.get(`${coin}|${ex}`);
+                    if (!o) return <TableCell key={ex} className="num text-muted-foreground">n/a</TableCell>;
+                    if (o.deviation_pct === null)
+                      return <TableCell key={ex} className="num text-xs text-muted-foreground">{o.fair === null ? "no ref" : "warming up"}</TableCell>;
+                    return (
+                      <TableCell key={ex} className="p-1">
+                        <div className={cn("num rounded-md px-2 py-1", netClass(o, entryMin))}
+                          title={`${o.side} · premium ${pct(o.premium_pct)} vs usual ${pct(o.baseline_pct)} · fair ${toman(o.fair)} · ${o.blocked ?? "entry"}`}>
+                          <div className="font-semibold">{pct(o.deviation_pct)}</div>
+                          <div className="text-[11px] opacity-75">{pct(o.expected_net_pct)} net</div>
+                        </div>
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </Section>

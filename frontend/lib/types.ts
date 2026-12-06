@@ -64,8 +64,10 @@ export interface Opportunity {
   deviation_pct: Dec | null;   // premium - baseline: < 0 lagging below, > 0 lagging above
   lead_move_pct: Dec | null;   // international move over the lookback
   fee_pct: Dec;                // open + close on this exchange
-  expected_gross_pct: Dec | null;
+  expected_gross_pct: Dec | null;  // at the average fill for the trade size (entry_price)
   expected_net_pct: Dec | null;
+  entry_price: Dec | null;     // average fill to open the trade size; null = the book can't fill it
+  entry_qty: Dec | null;
   flagged: boolean;
   samples: number;
   confirm_ticks: number;

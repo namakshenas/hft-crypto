@@ -57,7 +57,7 @@ QUOTE_STABLECOIN=USDT
 For each coin and each local exchange, every tick:
 - `side = long` if `deviation_pct < 0`, else `short` (the direction catching up implies).
 - Expected exit once caught up: `target_mid = fair × (1 + baseline_pct/100)`; a long exits at `target_mid × bid/mid`, a short at `target_mid × ask/mid` (the exchange keeps its own bid/ask gap).
-- `expected_gross_pct` = long `(exit − ask)/ask × 100`, short `(bid − exit)/bid × 100`.
+- `expected_gross_pct` = long `(exit − entry)/entry × 100`, short `(entry − exit)/entry × 100`, where entry is the **average fill for the trade size** (margin × leverage) walking the book (asks for a long, bids for a short) and exit is walked for the same quantity, so a tiny best level can't make a signal look better than the trade. If the book can't fill the size, `entry_price` is null, best prices are shown for reference and the signal is never flagged.
 - `expected_net_pct = expected_gross_pct − round-trip fee` (2 fills on that exchange: open + close).
 - Flag a signal (stored in `signals`) when `expected_net_pct > min_net_spread_pct` and the leader moved ≥ `lead_min_move_pct` in the signal's direction.
 
@@ -132,7 +132,7 @@ Exchange and coin **lists** live in `.env` (see above). Per-exchange details, ke
 ## Frontend (minimal)
 All pages sit behind the login (see Login below). Pages built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner):
 1. **Live prices**: coin × exchange table in Toman (locals + synthetic internationals).
-2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross ÷ (round-trip fee + `entry_min_net_pct`); a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
+2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross at the fill price ÷ (round-trip fee + `entry_min_net_pct`), 0 when the book can't fill the trade size; a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
 4. **Health**: last update time and error count per exchange.
 

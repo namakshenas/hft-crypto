@@ -117,3 +117,34 @@ async def test_baselines_are_warmed_up_from_stored_quotes(settings):
     await c.warm_up_baselines()
     st = c.baseline.stats(("BTC", "nobitex"), now_utc())
     assert st.samples == 10 and st.mean == D("-0.05")
+
+
+def test_expected_net_uses_the_fill_for_the_trade_size(settings):
+    """A tiny best ask must not make the signal look better than the 50M trade would fill."""
+    from dataclasses import replace
+    base, lead = RollingStats(60, 3), LeadTracker(30, 15)
+    for i in range(4):
+        t = T0 + timedelta(seconds=10 * i)
+        compute_opportunities(market(t, ("9990000", "10000000"), ("99.99", "100.01")), settings, base, lead)
+    t = T0 + timedelta(seconds=40)
+    view = market(t, ("9990000", "10000000"), ("100.99", "101.01"))
+    best_only = compute_opportunities(view, settings, *(_copy(base, lead)))[0]
+    # same market, but only 1M Toman for sale at the best ask; the rest 0.5% higher
+    q0 = view.local["BTC"]["nobitex"]
+    thin = replace(q0, ask_levels=((D("10000000"), D("0.1")), (D("10050000"), D("100"))),
+                   bid_levels=((D("9990000"), D("100")),))
+    view.local["BTC"]["nobitex"] = thin
+    o = compute_opportunities(view, settings, base, lead)[0]
+    notional = settings.paper.margin_per_trade_tmn * settings.paper.leverage           # 50M
+    assert o.entry_price == notional / (D("0.1") + (notional - D("1000000")) / D("10050000"))
+    assert o.entry_price > thin.ask and abs(o.entry_qty * o.entry_price - notional) < D("0.000001")
+    assert o.expected_net_pct < best_only.expected_net_pct
+    # a book that can't fill the size: no entry price, never flagged
+    view.local["BTC"]["nobitex"] = replace(q0, ask_levels=((D("10000000"), D("0.1")),))
+    o = compute_opportunities(view, settings, *(_copy(base, lead)))[0]
+    assert o.entry_price is None and not o.flagged
+
+
+def _copy(base, lead):
+    import copy
+    return copy.deepcopy(base), copy.deepcopy(lead)

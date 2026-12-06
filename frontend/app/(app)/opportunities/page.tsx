@@ -65,7 +65,7 @@ export default function OpportunitiesPage() {
 
       <Section
         title="Closest to entry"
-        description={`Per coin, its best exchange: the weaker of leader move vs ${pct(st.lead_min_move_pct, 2, false)} and expected gross vs fees + ${pct(entryMin, 2, false)}. A position opens when a bar crosses the line.`}
+        description={`Per coin, its best exchange: the weaker of leader move vs ${pct(st.lead_min_move_pct, 2, false)} and expected gross (at the average fill for the whole trade, walking the book) vs fees + ${pct(entryMin, 2, false)}. A position opens when a bar crosses the line, unless a risk limit blocks it (shown next to the bar).`}
       >
         <EntryChart coins={meta.coins} opps={opps} leadMin={Number(st.lead_min_move_pct)} entryMin={entryMin} />
       </Section>
@@ -82,7 +82,7 @@ export default function OpportunitiesPage() {
               <TableHead>Coin</TableHead>
               <TableHead>Exchange</TableHead>
               <TableHead>Side</TableHead>
-              <TableHead className="text-right" title="Buy at the ask (long) or sell at the bid (short)">Entry price</TableHead>
+              <TableHead className="text-right" title="Average fill for the whole trade size, walking the book: buy the asks (long) or sell the bids (short)">Entry price</TableHead>
               <TableHead className="text-right" title="Leader price in Toman at this exchange's own USDT rate">Fair</TableHead>
               <TableHead className="text-right">Leader move</TableHead>
               <TableHead className="text-right" title="This exchange's usual premium over the internationals (rolling mean)">Usual premium</TableHead>
@@ -99,7 +99,9 @@ export default function OpportunitiesPage() {
                 <TableCell className="font-semibold">{o.symbol}</TableCell>
                 <TableCell><Ex name={o.exchange} /></TableCell>
                 <TableCell><Side side={o.side} /></TableCell>
-                <TableCell className="num">{toman(o.side === "short" ? o.bid : o.ask)}</TableCell>
+                <TableCell className="num" title={o.entry_price === null ? "The book can't fill the trade size: best price shown" : undefined}>
+                  {o.entry_price === null ? <span className="text-muted-foreground">{toman(o.side === "short" ? o.bid : o.ask)}*</span> : toman(o.entry_price)}
+                </TableCell>
                 <TableCell className="num text-muted-foreground">{toman(o.fair)}</TableCell>
                 <TableCell className={cn("num", signClass(o.lead_move_pct))}>{pct(o.lead_move_pct)}</TableCell>
                 <TableCell className="num text-muted-foreground">{pct(o.baseline_pct)}</TableCell>

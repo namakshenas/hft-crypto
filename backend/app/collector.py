@@ -302,7 +302,7 @@ class Collector:
                 "deviation_pct": o.deviation_pct, "lead_move_pct": o.lead_move_pct, "fee_pct": o.fee_pct,
                 "expected_gross_pct": o.expected_gross_pct, "expected_net_pct": o.expected_net_pct,
                 "flagged": o.flagged, "samples": o.samples, "confirm_ticks": o.confirm_ticks,
-                "blocked": o.blocked,
+                "blocked": o.blocked, "entry_price": o.entry_price, "entry_qty": o.entry_qty,
             })
         return out
 

@@ -15,6 +15,8 @@ Expected result if it catches up to its baseline, at that exchange's own bid/ask
     long:  exit price   = target_mid * (bid / mid)      expected_gross = (exit - ask) / ask * 100
     short: exit price   = target_mid * (ask / mid)      expected_gross = (bid - exit) / bid * 100
     expected_net        = expected_gross - fees on 2 fills (open + close, one exchange)
+Entry and exit are average fills for the trade size (margin x leverage), walking the book, so a
+tiny best level can't make a signal look better than the trade would really be.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from statistics import median
 
 from .adapters.base import Quote
 from .config import Settings
-from .pricing import HUNDRED, MarketView, fill_for_qty
+from .pricing import HUNDRED, MarketView, fill_for_notional, fill_for_qty
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -100,6 +102,21 @@ class LeadTracker:
         self._data.setdefault(coin, deque()).append((ts, price))
 
 
+def entry_fill(q: Quote, side: str, notional: Decimal) -> tuple[Decimal, Decimal] | None:
+    """(average price, quantity) to open `notional` on `side`, walking the book: buy the asks for a
+    long, sell the bids for a short. None if the book can't fill it. Quotes without levels (e.g.
+    loaded from the database) use the best price if the summed depth covers the size."""
+    if side == "long":
+        levels, best, depth = q.ask_levels, q.ask, q.ask_depth if q.ask_depth is not None else q.ask_qty
+    else:
+        levels, best, depth = q.bid_levels, q.bid, q.bid_depth if q.bid_depth is not None else q.bid_qty
+    if levels:
+        return fill_for_notional(levels, notional)
+    if depth is None or depth * best < notional:
+        return None
+    return best, notional / best
+
+
 def leader_price(view: MarketView, coin: str) -> Decimal | None:
     """Median mid of the fresh international quotes, in USDT (independent of any local USDT rate)."""
     quotes = view.intl.get(coin, {})
@@ -126,6 +143,9 @@ class Opportunity:
     flagged: bool = False
     samples: int = 0
     confirm_ticks: int = 0
+    # Average fill to open the trade size (None: the book can't fill it); the expected numbers use it.
+    entry_price: Decimal | None = None
+    entry_qty: Decimal | None = None
     # Why the paper engine is not opening it this tick (None = opened, or not evaluated).
     blocked: str | None = None
 
@@ -164,6 +184,7 @@ def compute_opportunities(view: MarketView, settings: Settings, baseline: Rollin
                           lead: LeadTracker | None = None) -> list[Opportunity]:
     """One row per fresh (coin, local exchange). Updates the baseline and leader histories."""
     st = settings.strategy
+    notional = settings.paper.margin_per_trade_tmn * settings.paper.leverage
     out: list[Opportunity] = []
     for coin in settings.coins:
         price = leader_price(view, coin)
@@ -186,14 +207,21 @@ def compute_opportunities(view: MarketView, settings: Settings, baseline: Rollin
                     o.baseline_pct = stats.mean
                     o.deviation_pct = prem - stats.mean
                     o.side = "long" if o.deviation_pct < 0 else "short"
-                    exit_ = target_exit_price(o.side, q, fair, stats.mean)
-                    o.expected_gross_pct = expected_gross_pct(o.side, o.price, exit_)
+                    fill = entry_fill(q, o.side, notional)
+                    if fill:
+                        o.entry_price, o.entry_qty = fill
+                        exit_ = target_exit_price(o.side, q, fair, stats.mean, o.entry_qty)
+                        o.expected_gross_pct = expected_gross_pct(o.side, o.entry_price, exit_)
+                    else:   # book too thin for the size: best prices, for display only
+                        exit_ = target_exit_price(o.side, q, fair, stats.mean)
+                        o.expected_gross_pct = expected_gross_pct(o.side, o.price, exit_)
                     o.expected_net_pct = o.expected_gross_pct - fee
                 baseline.add(o.key, view.now, prem)
             o.flagged = (o.expected_net_pct is not None and o.expected_net_pct > settings.min_net_spread_pct
-                         and o.lead_ok and abs(o.lead_move_pct) >= st.lead_min_move_pct)
+                         and o.entry_price is not None and o.lead_ok and abs(o.lead_move_pct) >= st.lead_min_move_pct)
             out.append(o)
-    out.sort(key=lambda o: (o.expected_net_pct is None, -(o.expected_net_pct or ZERO)))
+    # best expected net first; rows whose book can't fill the trade size go after the fillable ones
+    out.sort(key=lambda o: (o.expected_net_pct is None, o.entry_price is None, -(o.expected_net_pct or ZERO)))
     return out
 
 

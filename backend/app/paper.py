@@ -15,8 +15,8 @@ from decimal import Decimal
 from typing import Protocol
 
 from .config import Settings
-from .opportunities import Opportunity, expected_gross_pct, target_exit_price
-from .pricing import HUNDRED, MarketView, fill_for_notional, fill_for_qty
+from .opportunities import Opportunity, entry_fill, expected_gross_pct, target_exit_price
+from .pricing import HUNDRED, MarketView, fill_for_qty
 
 log = logging.getLogger(__name__)
 ZERO = Decimal("0")
@@ -351,10 +351,7 @@ class PaperEngine:
             return f"{opp.exchange} book too wide ({width:.2f}%)", None
 
         notional = p.margin_per_trade_tmn * p.leverage
-        if opp.side == "long":
-            fill = self._fill(q.ask_levels, q.ask, q.ask_depth if q.ask_depth is not None else q.ask_qty, notional)
-        else:
-            fill = self._fill(q.bid_levels, q.bid, q.bid_depth if q.bid_depth is not None else q.bid_qty, notional)
+        fill = entry_fill(q, opp.side, notional)
         if fill is None:
             return f"{opp.exchange} {'ask' if opp.side == 'long' else 'bid'} depth too thin", None
         price, qty = fill
@@ -365,16 +362,6 @@ class PaperEngine:
         if self.exchange_balances().get(opp.exchange, {}).get("free_margin", ZERO) < p.margin_per_trade_tmn:
             return f"not enough free margin on {opp.exchange}", None
         return None, {"price": price, "qty": qty, "notional": notional, "expected_net_pct": net}
-
-    @staticmethod
-    def _fill(levels, best: Decimal, depth: Decimal | None, notional: Decimal) -> tuple[Decimal, Decimal] | None:
-        """Average price and quantity for `notional`, walking the levels. Quotes without levels
-        (e.g. loaded from the database) fall back to the best price if the summed depth covers it."""
-        if levels:
-            return fill_for_notional(levels, notional)
-        if depth is None or depth * best < notional:
-            return None
-        return best, notional / best
 
     def block_reason(self, opp: Opportunity, view: MarketView) -> str | None:
         """Why a confirmed signal can't be opened right now (None = it can)."""

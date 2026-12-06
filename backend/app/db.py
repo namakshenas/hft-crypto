@@ -82,7 +82,7 @@ class Database:
 
     async def insert_signals(self, ts: datetime, opps: list[Opportunity]) -> None:
         """Flagged follower signals (every value is set for a flagged one)."""
-        records = [(ts, o.symbol, o.exchange, o.side, o.price, o.fair, o.deviation_pct, o.lead_move_pct,
+        records = [(ts, o.symbol, o.exchange, o.side, o.entry_price, o.fair, o.deviation_pct, o.lead_move_pct,
                     o.expected_net_pct) for o in opps if o.flagged]
         if not records:
             return

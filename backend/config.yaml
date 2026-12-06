@@ -1,0 +1,90 @@
+# Per-exchange details and strategy defaults.
+# Exchange and coin LISTS live in .env (LOCAL_EXCHANGES, INTERNATIONAL_EXCHANGES, COINS).
+# Everything here is keyed by the exchange names used in .env.
+
+fetch_interval_seconds: 10
+stale_threshold_seconds: 15
+http_timeout_seconds: 8
+# How often closed/suspended-market lists are refreshed (seconds).
+market_status_refresh_seconds: 300
+
+# Opportunity board: flag when net spread (after 4 fills) is above this.
+min_net_spread_pct: 0.0
+
+# If a coin is not listed under its own name, try these names in order.
+# GRAM is the former TON (Toncoin).
+symbol_fallbacks:
+  GRAM: [TON]
+
+paper:
+  starting_capital_tmn: 100000000
+  # Share of capital per local exchange. Missing exchanges get an equal split
+  # of whatever is left; leave empty for an equal split across all locals.
+  capital_split: {}
+  leverage: 10
+  margin_per_trade_tmn: 10000000
+  # Share of the notional on the long leg (the rest goes to the short leg).
+  long_leg_share: 0.5
+  maintenance_margin_rate: 0.005
+  # Fees: market orders pay the taker fee on every fill.
+  fee_type: taker
+
+strategy:
+  entry_min_net_spread_pct: 0.5
+  entry_min_zscore: 2.0
+  zscore_window_minutes: 60
+  # Minimum samples in the window before a z-score is trusted.
+  zscore_min_samples: 30
+  entry_confirm_ticks: 2
+  max_open_positions: 5
+  cooldown_minutes: 5
+  exit_spread_pct: 0.0
+  stop_loss_pct_of_margin: 20
+  max_hold_minutes: 120
+  # Order-book levels summed when checking that depth covers the trade size.
+  depth_levels: 5
+  # Only open a position when the long exchange allows leveraged longs and the
+  # short exchange allows shorts for that coin (lists under `exchanges` below).
+  enforce_margin_support: true
+  # Take-profit exits when the spread is back at its rolling mean, so a trade only captures
+  # (gross - mean). With this on, entry also needs  gross - max(mean, exit_spread_pct) - fees
+  # >= entry_min_net_spread_pct, so pairs with a persistent spread aren't entered for a loss.
+  entry_net_to_mean: true
+
+
+# Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange.
+# margin_long / margin_short: "*" = every coin, or a list of coins, or [] = none.
+# These are PLACEHOLDERS too: verify which coins each exchange lets you trade
+# with leverage / short before relying on the simulation.
+exchanges:
+  nobitex:
+    fees: {maker: 0.0020, taker: 0.0025}
+    margin_long: "*"
+    margin_short: "*"
+    symbol_map: {}
+  wallex:
+    fees: {maker: 0.0020, taker: 0.0025}
+    margin_long: "*"
+    margin_short: "*"
+    symbol_map: {}
+  bitpin:
+    fees: {maker: 0.0020, taker: 0.0025}
+    # One order-book call per market and ~60 requests/minute allowed: stay under it.
+    # 48/min = 8 per 10 s tick, stalest symbols first (see adapters/bitpin.py).
+    request_interval_seconds: 0.3
+    max_requests_per_minute: 48
+    margin_long: "*"
+    margin_short: "*"
+    symbol_map: {}
+  tabdeal:
+    fees: {maker: 0.0020, taker: 0.0025}
+    margin_long: "*"
+    margin_short: "*"
+    symbol_map: {}
+  # International exchanges: price reference only, never traded.
+  binance:
+    symbol_map: {}
+  okx:
+    symbol_map: {}
+  bybit:
+    symbol_map: {}

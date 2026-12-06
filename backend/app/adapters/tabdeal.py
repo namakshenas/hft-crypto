@@ -1,0 +1,48 @@
+"""Tabdeal (Binance-style API). Toman markets (…IRT) are quoted in Toman. One depth call per market."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from .base import TMN, BaseAdapter, Quote, now_utc, quote_from_book
+
+log = logging.getLogger(__name__)
+BASE = "https://api1.tabdeal.org/r"
+
+
+class TabdealAdapter(BaseAdapter):
+    max_concurrency = 6
+
+    async def load_tradable(self) -> set[str] | None:
+        data = await self.get_json(f"{BASE}/api/v1/exchangeInfo")
+        return {m["symbol"] for m in data if m.get("quoteAsset") == "IRT" and m.get("status") == "TRADING"}
+
+    async def fetch(self, symbols: list[str]) -> list[Quote]:
+        await self.maybe_refresh_status()
+        sem = asyncio.Semaphore(self.max_concurrency)
+        limit = max(5, self.settings.strategy.depth_levels)
+
+        async def one(coin: str) -> Quote | None:
+            sym = self.resolve(coin, lambda c: f"{c}IRT")
+            if not sym:
+                return None
+            async with sem:
+                book = await self.get_json(f"{BASE}/api/v1/depth", symbol=sym, limit=limit)
+            return quote_from_book(
+                exchange=self.name, symbol=coin, quote_ccy=TMN,
+                bids=book.get("bids") or [], asks=book.get("asks") or [],
+                levels=self.settings.strategy.depth_levels, ts=now_utc(),
+            )
+
+        results = await asyncio.gather(*(one(c) for c in symbols), return_exceptions=True)
+        quotes, errors = [], []
+        for coin, r in zip(symbols, results):
+            if isinstance(r, Exception):
+                errors.append(f"{coin}: {r}")
+            elif r:
+                quotes.append(r)
+        if errors and not quotes:
+            raise RuntimeError("; ".join(errors[:3]))
+        for e in errors:
+            log.warning("%s: %s", self.name, e)
+        return quotes

@@ -1,4 +1,4 @@
-"""10-second loop: fetch every exchange, store quotes, compute spreads, run the paper engine, push SSE."""
+"""10-second loop: fetch every exchange, store quotes, compute follower signals, run the paper engine, push SSE."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +15,7 @@ from .adapters import build_adapters
 from .adapters.base import BaseAdapter, Quote, now_utc
 from .config import Settings
 from .db import Database
-from .opportunities import Opportunity, ZScoreTracker, compute_opportunities
+from .opportunities import LeadTracker, Opportunity, RollingStats, compute_opportunities
 from .paper import MemoryStore, PaperEngine
 from .pricing import MarketView, build_view, is_fresh
 
@@ -91,7 +91,9 @@ class Collector:
         self.hub = hub
         self.quotes: dict[tuple[str, str], Quote] = {}
         self.health: dict[str, dict] = {}
-        self.tracker = ZScoreTracker(settings.strategy.zscore_window_minutes, settings.strategy.zscore_min_samples)
+        st = settings.strategy
+        self.baseline = RollingStats(st.baseline_window_minutes, st.baseline_min_samples)
+        self.lead = LeadTracker(st.lead_lookback_seconds, max_gap_seconds=settings.stale_threshold_seconds)
         self.locals: list[BaseAdapter] = []
         self.intls: list[BaseAdapter] = []
         self.engine: PaperEngine | None = None
@@ -130,7 +132,7 @@ class Collector:
         store = self.db if self.db is not None else MemoryStore()
         self.engine = PaperEngine(self.s, store, self.local_names)
         await self.engine.restore()
-        await self.warm_up_zscores()
+        await self.warm_up_baselines()
         if run_loop:
             self._task = asyncio.create_task(self._run(), name="collector")
 
@@ -142,17 +144,18 @@ class Collector:
             self.snapshot_json = dumps(self.snapshot)
             self.hub.publish("snapshot", self.snapshot_json)
 
-    async def warm_up_zscores(self) -> None:
-        """Rebuild the rolling spread history from stored quotes, so a restart doesn't need
-        `zscore_min_samples` new ticks before the strategy can enter again."""
+    async def warm_up_baselines(self) -> None:
+        """Rebuild each exchange's usual premium (and the leader history) from stored quotes, so a
+        restart doesn't need `baseline_min_samples` new ticks before the strategy can enter again."""
         if self.db is None:
             return
         interval = timedelta(seconds=self.s.fetch_interval_seconds)
         try:
-            rows = await self.db.load_local_quotes_since(
-                now_utc() - timedelta(minutes=self.s.strategy.zscore_window_minutes), self.local_names)
+            rows = await self.db.load_quotes_since(
+                now_utc() - timedelta(minutes=self.s.strategy.baseline_window_minutes),
+                self.local_names + self.intl_names)
         except Exception as exc:
-            log.warning("Z-score warm-up skipped: %s", exc)
+            log.warning("Baseline warm-up skipped: %s", exc)
             return
         if not rows:
             return
@@ -162,12 +165,12 @@ class Collector:
             while i < len(rows) and rows[i].ts <= t:
                 book[(rows[i].exchange, rows[i].symbol)] = rows[i]
                 i += 1
-            view = build_view(book, locals_=self.local_names, intls=[], coins=self.s.coins,
+            view = build_view(book, locals_=self.local_names, intls=self.intl_names, coins=self.s.coins,
                               stable=self.s.quote_stablecoin, now=t, stale_seconds=self.s.stale_threshold_seconds)
-            compute_opportunities(view, self.s, self.tracker)
+            compute_opportunities(view, self.s, self.baseline, self.lead)
             ticks += 1
             t += interval
-        log.info("Z-score history warmed up from %d stored ticks", ticks)
+        log.info("Premium baselines warmed up from %d stored ticks", ticks)
 
     async def stop(self) -> None:
         if self._task:
@@ -235,12 +238,12 @@ class Collector:
             self.quotes, locals_=self.local_names, intls=self.intl_names, coins=self.s.coins,
             stable=self.s.quote_stablecoin, now=now, stale_seconds=self.s.stale_threshold_seconds,
         )
-        opps = compute_opportunities(view, self.s, self.tracker)
+        opps = compute_opportunities(view, self.s, self.baseline, self.lead)
         if self.db is not None:
             try:
-                await self.db.insert_opportunities(now, [o for o in opps if o.flagged])
+                await self.db.insert_signals(now, opps)
             except Exception as exc:
-                log.warning("Opportunities not saved: %s", exc)
+                log.warning("Signals not saved: %s", exc)
 
         async with self._engine_lock:
             events = await self.engine.on_tick(view, opps)
@@ -294,11 +297,12 @@ class Collector:
         out = []
         for o in self.opps:
             out.append({
-                "symbol": o.symbol, "buy_exchange": o.buy_exchange, "sell_exchange": o.sell_exchange,
-                "buy_ask": o.buy_ask, "sell_bid": o.sell_bid, "gross_pct": o.gross_pct, "fee_pct": o.fee_pct,
-                "net_pct": o.net_pct, "flagged": o.flagged, "zscore": o.zscore, "mean_pct": o.mean_pct,
-                "samples": o.samples, "hint": o.hint, "confirm_ticks": o.confirm_ticks,
-                "expected_net_pct": o.expected_net_pct, "blocked": o.blocked,
+                "symbol": o.symbol, "exchange": o.exchange, "side": o.side, "bid": o.bid, "ask": o.ask,
+                "fair": o.fair, "premium_pct": o.premium_pct, "baseline_pct": o.baseline_pct,
+                "deviation_pct": o.deviation_pct, "lead_move_pct": o.lead_move_pct, "fee_pct": o.fee_pct,
+                "expected_gross_pct": o.expected_gross_pct, "expected_net_pct": o.expected_net_pct,
+                "flagged": o.flagged, "samples": o.samples, "confirm_ticks": o.confirm_ticks,
+                "blocked": o.blocked,
             })
         return out
 

@@ -16,18 +16,18 @@ export interface Meta {
     capital_split: Record<string, Dec>;
     leverage: Dec;
     margin_per_trade_tmn: Dec;
-    long_leg_share: Dec;
   };
   strategy: {
-    entry_min_net_spread_pct: Dec;
-    entry_min_zscore: Dec;
-    zscore_window_minutes: number;
+    entry_min_net_pct: Dec;
+    lead_min_move_pct: Dec;
+    lead_lookback_seconds: number;
+    baseline_window_minutes: number;
     entry_confirm_ticks: number;
     max_open_positions: number;
     cooldown_minutes: number;
-    exit_spread_pct: Dec;
     stop_loss_pct_of_margin: Dec;
     max_hold_minutes: number;
+    max_book_spread_pct: Dec;
   };
 }
 
@@ -50,63 +50,55 @@ export interface PriceRow {
   fair: Dec | null;
 }
 
+/** Follower signal for one coin on one local exchange (see backend/app/opportunities.py). */
 export interface Opportunity {
   symbol: string;
-  buy_exchange: string;
-  sell_exchange: string;
-  buy_ask: Dec;
-  sell_bid: Dec;
-  gross_pct: Dec;
-  fee_pct: Dec;
-  net_pct: Dec;
+  exchange: string;
+  side: "long" | "short" | null;
+  bid: Dec;
+  ask: Dec;
+  fair: Dec | null;            // leader price in TMN at this exchange's USDT rate
+  premium_pct: Dec | null;
+  baseline_pct: Dec | null;    // usual premium (rolling mean)
+  deviation_pct: Dec | null;   // premium - baseline: < 0 lagging below, > 0 lagging above
+  lead_move_pct: Dec | null;   // international move over the lookback
+  fee_pct: Dec;                // open + close on this exchange
+  expected_gross_pct: Dec | null;
+  expected_net_pct: Dec | null;
   flagged: boolean;
-  zscore: Dec | null;
-  mean_pct: Dec | null;
   samples: number;
   confirm_ticks: number;
-  expected_net_pct: Dec | null;
   blocked: string | null;
-  hint: { exchange: string; side: "rich" | "cheap"; deviation_pct: Dec } | null;
 }
 
+/** Paper position: one leg on one local exchange. */
 export interface Position {
   id: number;
   symbol: string;
-  long_exchange: string;
-  short_exchange: string;
+  exchange: string;
+  side: "long" | "short";
   leverage: Dec;
   margin_tmn: Dec;
-  long_margin: Dec;
-  short_margin: Dec;
-  long_notional: Dec;
-  short_notional: Dec;
-  long_qty: Dec;
-  short_qty: Dec;
-  entry_long_price: Dec;
-  entry_short_price: Dec;
-  entry_spread_pct: Dec;
-  entry_net_pct: Dec;
-  entry_zscore: Dec | null;
-  open_fee_long: Dec;
-  open_fee_short: Dec;
-  long_liq_price: Dec;
-  short_liq_price: Dec;
+  notional_tmn: Dec;
+  qty: Dec;
+  entry_price: Dec;
+  entry_fair: Dec | null;
+  entry_deviation_pct: Dec | null;
+  entry_lead_move_pct: Dec | null;
+  entry_expected_net_pct: Dec;
+  open_fee: Dec;
+  liq_price: Dec;
   opened_at: string;
   status: "open" | "closed";
-  mark_long_bid?: Dec | null;
-  mark_short_ask?: Dec | null;
-  current_spread_pct?: Dec | null;
+  mark_price?: Dec | null;
+  current_deviation_pct?: Dec | null;
   stale?: boolean;
   unrealized?: Dec | null;
-  unrealized_long?: Dec | null;
-  unrealized_short?: Dec | null;
   unrealized_pct_margin?: Dec | null;
-  unrealized_long_pct_margin?: Dec | null;
-  unrealized_short_pct_margin?: Dec | null;
   liq_distance_pct?: Dec | null;
-  exit_long_price?: Dec | null;
-  exit_short_price?: Dec | null;
-  exit_spread_pct?: Dec | null;
+  exit_price?: Dec | null;
+  exit_deviation_pct?: Dec | null;
+  close_fee?: Dec | null;
   fees_tmn?: Dec | null;
   pnl_tmn?: Dec | null;
   close_reason?: "take_profit" | "stop_loss" | "timeout" | "liquidated" | null;

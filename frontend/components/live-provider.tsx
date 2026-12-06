@@ -34,9 +34,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 function tradeToast(kind: string, p: Position) {
-  const pair = `${p.symbol} · long ${titleCase(p.long_exchange)} / short ${titleCase(p.short_exchange)}`;
+  const pair = `${p.symbol} · ${p.side} on ${titleCase(p.exchange)}`;
   if (kind === "opened") {
-    toast.info(`Opened #${p.id}: ${pair}`, { description: `Entry spread ${pct(p.entry_spread_pct)}, net ${pct(p.entry_net_pct)}` });
+    toast.info(`Opened #${p.id}: ${pair}`, {
+      description: `Leader ${pct(p.entry_lead_move_pct)}, lag ${pct(p.entry_deviation_pct)}, expected net ${pct(p.entry_expected_net_pct)}`,
+    });
   } else {
     const pnl = Number(p.pnl_tmn ?? 0);
     const msg = `Closed #${p.id} (${(p.close_reason ?? "").replace("_", " ")}): ${pair}`;

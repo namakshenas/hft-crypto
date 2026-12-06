@@ -56,19 +56,19 @@ class ExchangeConfig:
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    entry_min_net_spread_pct: Decimal
-    entry_min_zscore: Decimal
-    zscore_window_minutes: int
-    zscore_min_samples: int
+    """Follower strategy: one local exchange per position (see opportunities.py / paper.py)."""
+    entry_min_net_pct: Decimal          # expected net % after the 2 fills (open + close)
+    lead_min_move_pct: Decimal          # international (leader) move needed, in %
+    lead_lookback_seconds: int          # ... over this many seconds
+    baseline_window_minutes: int        # rolling window of each exchange's usual premium
+    baseline_min_samples: int           # samples needed before the baseline is trusted
     entry_confirm_ticks: int
     max_open_positions: int
     cooldown_minutes: int
-    exit_spread_pct: Decimal
     stop_loss_pct_of_margin: Decimal
     max_hold_minutes: int
     depth_levels: int
     enforce_margin_support: bool
-    entry_net_to_mean: bool = True
     max_book_spread_pct: Decimal = Decimal("1")
 
 
@@ -78,7 +78,6 @@ class PaperConfig:
     capital_split: dict[str, Decimal]
     leverage: Decimal
     margin_per_trade_tmn: Decimal
-    long_leg_share: Decimal
     maintenance_margin_rate: Decimal
     fee_type: str
 
@@ -180,26 +179,24 @@ def load_settings(config_path: Path | None = None) -> Settings:
         capital_split=_capital_split(p.get("capital_split") or {}, locals_, capital),
         leverage=D(p.get("leverage", 10)),
         margin_per_trade_tmn=D(p.get("margin_per_trade_tmn", 5_000_000)),
-        long_leg_share=D(p.get("long_leg_share", "0.5")),
         maintenance_margin_rate=D(p.get("maintenance_margin_rate", "0.005")),
         fee_type=str(p.get("fee_type", "taker")),
     )
 
     s = cfg.get("strategy") or {}
     strategy = StrategyConfig(
-        entry_min_net_spread_pct=D(s.get("entry_min_net_spread_pct", "0.3")),
-        entry_min_zscore=D(s.get("entry_min_zscore", "2.0")),
-        zscore_window_minutes=int(s.get("zscore_window_minutes", 60)),
-        zscore_min_samples=int(s.get("zscore_min_samples", 30)),
+        entry_min_net_pct=D(s.get("entry_min_net_pct", "0.3")),
+        lead_min_move_pct=D(s.get("lead_min_move_pct", "0.5")),
+        lead_lookback_seconds=int(s.get("lead_lookback_seconds", 30)),
+        baseline_window_minutes=int(s.get("baseline_window_minutes", 60)),
+        baseline_min_samples=int(s.get("baseline_min_samples", 30)),
         entry_confirm_ticks=int(s.get("entry_confirm_ticks", 1)),
         max_open_positions=int(s.get("max_open_positions", 5)),
         cooldown_minutes=int(s.get("cooldown_minutes", 5)),
-        exit_spread_pct=D(s.get("exit_spread_pct", "0")),
         stop_loss_pct_of_margin=D(s.get("stop_loss_pct_of_margin", 20)),
-        max_hold_minutes=int(s.get("max_hold_minutes", 120)),
+        max_hold_minutes=int(s.get("max_hold_minutes", 5)),
         depth_levels=int(s.get("depth_levels", 5)),
         enforce_margin_support=bool(s.get("enforce_margin_support", True)),
-        entry_net_to_mean=bool(s.get("entry_net_to_mean", True)),
         max_book_spread_pct=D(s.get("max_book_spread_pct", "1")),
     )
 

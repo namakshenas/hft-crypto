@@ -34,6 +34,14 @@ function LiqDistance({ value }: { value?: string | null }) {
   return <span className={cn("num", cls)}>{pct(value, 2, false)}</span>;
 }
 
+function SideBadge({ side }: { side: Position["side"] }) {
+  return (
+    <Badge variant="outline" className={side === "long" ? "border-emerald-300 text-emerald-700" : "border-red-300 text-red-700"}>
+      {side}
+    </Badge>
+  );
+}
+
 function OpenTable({ rows, now }: { rows: Position[]; now: number }) {
   if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No open positions.</div>;
   return (
@@ -42,13 +50,11 @@ function OpenTable({ rows, now }: { rows: Position[]; now: number }) {
         <TableRow>
           <TableHead>#</TableHead>
           <TableHead>Coin</TableHead>
-          <TableHead>Long leg</TableHead>
-          <TableHead className="text-right">Entry ask → bid now</TableHead>
-          <TableHead>Short leg</TableHead>
-          <TableHead className="text-right">Entry bid → ask now</TableHead>
-          <TableHead className="text-right">Spread entry → now</TableHead>
-          <TableHead className="text-right">Long PnL</TableHead>
-          <TableHead className="text-right">Short PnL</TableHead>
+          <TableHead>Exchange</TableHead>
+          <TableHead>Side</TableHead>
+          <TableHead className="text-right" title="Entry fill → the price you would close at now (long: bid, short: ask)">Entry → now</TableHead>
+          <TableHead className="text-right" title="Leader move that triggered the entry">Leader</TableHead>
+          <TableHead className="text-right" title="Lag versus the usual premium: entry → now (0 = caught up)">Lag entry → now</TableHead>
           <TableHead className="text-right">Unrealized</TableHead>
           <TableHead className="text-right">To liquidation</TableHead>
           <TableHead className="text-right">Age</TableHead>
@@ -61,22 +67,17 @@ function OpenTable({ rows, now }: { rows: Position[]; now: number }) {
             <TableCell className="font-semibold">
               {p.symbol} {p.stale ? <StaleBadge /> : null}
             </TableCell>
-            <TableCell><Ex name={p.long_exchange} /></TableCell>
+            <TableCell><Ex name={p.exchange} /></TableCell>
+            <TableCell><SideBadge side={p.side} /></TableCell>
             <TableCell className="num leading-tight">
-              <div>{toman(p.entry_long_price)}</div>
-              <div className="text-muted-foreground">{toman(p.mark_long_bid)}</div>
+              <div>{toman(p.entry_price)}</div>
+              <div className="text-muted-foreground">{toman(p.mark_price)}</div>
             </TableCell>
-            <TableCell><Ex name={p.short_exchange} /></TableCell>
+            <TableCell className={cn("num", signClass(p.entry_lead_move_pct))}>{pct(p.entry_lead_move_pct)}</TableCell>
             <TableCell className="num leading-tight">
-              <div>{toman(p.entry_short_price)}</div>
-              <div className="text-muted-foreground">{toman(p.mark_short_ask)}</div>
+              <div>{pct(p.entry_deviation_pct)}</div>
+              <div className="text-muted-foreground">{pct(p.current_deviation_pct)}</div>
             </TableCell>
-            <TableCell className="num leading-tight">
-              <div>{pct(p.entry_spread_pct)}</div>
-              <div className="text-muted-foreground">{pct(p.current_spread_pct)}</div>
-            </TableCell>
-            <TableCell><PnlCell tmn={p.unrealized_long} pctMargin={p.unrealized_long_pct_margin} /></TableCell>
-            <TableCell><PnlCell tmn={p.unrealized_short} pctMargin={p.unrealized_short_pct_margin} /></TableCell>
             <TableCell className="font-semibold"><PnlCell tmn={p.unrealized} pctMargin={p.unrealized_pct_margin} /></TableCell>
             <TableCell className="text-right"><LiqDistance value={p.liq_distance_pct} /></TableCell>
             <TableCell className="num">{duration((now - new Date(p.opened_at).getTime()) / 1000)}</TableCell>
@@ -95,10 +96,10 @@ function ClosedTable({ rows }: { rows: Position[] }) {
         <TableRow>
           <TableHead>#</TableHead>
           <TableHead>Coin</TableHead>
-          <TableHead>Long / short</TableHead>
-          <TableHead className="text-right">Long entry → exit</TableHead>
-          <TableHead className="text-right">Short entry → exit</TableHead>
-          <TableHead className="text-right">Spread entry → exit</TableHead>
+          <TableHead>Exchange</TableHead>
+          <TableHead>Side</TableHead>
+          <TableHead className="text-right">Entry → exit</TableHead>
+          <TableHead className="text-right">Lag entry → exit</TableHead>
           <TableHead>Opened</TableHead>
           <TableHead className="text-right">Held</TableHead>
           <TableHead>Reason</TableHead>
@@ -114,18 +115,15 @@ function ClosedTable({ rows }: { rows: Position[] }) {
             <TableRow key={p.id}>
               <TableCell className="num text-muted-foreground">{p.id}</TableCell>
               <TableCell className="font-semibold">{p.symbol}</TableCell>
-              <TableCell><Ex name={p.long_exchange} /> / <Ex name={p.short_exchange} /></TableCell>
+              <TableCell><Ex name={p.exchange} /></TableCell>
+              <TableCell><SideBadge side={p.side} /></TableCell>
               <TableCell className="num leading-tight">
-                <div>{toman(p.entry_long_price)}</div>
-                <div className="text-muted-foreground">{toman(p.exit_long_price)}</div>
+                <div>{toman(p.entry_price)}</div>
+                <div className="text-muted-foreground">{toman(p.exit_price)}</div>
               </TableCell>
               <TableCell className="num leading-tight">
-                <div>{toman(p.entry_short_price)}</div>
-                <div className="text-muted-foreground">{toman(p.exit_short_price)}</div>
-              </TableCell>
-              <TableCell className="num leading-tight">
-                <div>{pct(p.entry_spread_pct)}</div>
-                <div className="text-muted-foreground">{pct(p.exit_spread_pct)}</div>
+                <div>{pct(p.entry_deviation_pct)}</div>
+                <div className="text-muted-foreground">{pct(p.exit_deviation_pct)}</div>
               </TableCell>
               <TableCell className="font-mono text-xs tabular-nums">{dateTime(p.opened_at)}</TableCell>
               <TableCell className="num">{duration(held)}</TableCell>
@@ -201,9 +199,9 @@ export default function PortfolioPage() {
     <>
       <PageTitle title="Paper portfolio">
         <span className="text-xs text-muted-foreground">
-          Paper money only. {num(meta.paper.leverage, 0)}x, {toman(meta.paper.margin_per_trade_tmn)} TMN margin per trade.
-          Open: net ≥ {pct(st.entry_min_net_spread_pct, 2, false)}, z ≥ {num(st.entry_min_zscore, 1)}, {st.entry_confirm_ticks} tick{st.entry_confirm_ticks === 1 ? "" : "s"}.
-          Close: back to mean, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin, {st.max_hold_minutes} min max, or liquidation.
+          Paper money only. One exchange per position, {num(meta.paper.leverage, 0)}x, {toman(meta.paper.margin_per_trade_tmn)} TMN margin per trade.
+          Open: leader ≥ {pct(st.lead_min_move_pct, 2, false)} in {st.lead_lookback_seconds} s, expected net ≥ {pct(st.entry_min_net_pct, 2, false)}, {st.entry_confirm_ticks} tick{st.entry_confirm_ticks === 1 ? "" : "s"}.
+          Close: caught up and in profit, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin, {st.max_hold_minutes} min max, or liquidation.
         </span>
         <ResetButton />
       </PageTitle>
@@ -219,11 +217,11 @@ export default function PortfolioPage() {
         <Stat label="Trades / day" value={t.trades_per_day === null ? "—" : num(t.trades_per_day, 1)} />
       </div>
 
-      <Section title="Open positions" description="Marked at the price you would close at now (long at bid, short at ask), after estimated close fees. Updates every tick.">
+      <Section title="Open positions" description="Marked at the price you would close at now (long at the bid, short at the ask, walking the book), after the estimated close fee. Updates every tick.">
         <OpenTable rows={open} now={now} />
       </Section>
 
-      <Section title="Balances per exchange" description="Allocation + realized PnL of legs on that exchange − open fees already paid.">
+      <Section title="Balances per exchange" description="Allocation + realized PnL of positions on that exchange − open fees already paid.">
         <Table>
           <TableHeader>
             <TableRow>
@@ -252,7 +250,7 @@ export default function PortfolioPage() {
         </Table>
       </Section>
 
-      <Section title="Closed positions" description="Realized PnL after open and close fees on both legs (last 100).">
+      <Section title="Closed positions" description="Realized PnL after the open and the close fee (last 100).">
         <ClosedTable rows={closed} />
       </Section>
     </>

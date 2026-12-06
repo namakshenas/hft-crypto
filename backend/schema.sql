@@ -34,7 +34,7 @@ END $$;
 SELECT add_compression_policy('quotes', INTERVAL '1 day', if_not_exists => TRUE);
 SELECT add_retention_policy('quotes', INTERVAL '7 days', if_not_exists => TRUE);
 
--- Local-vs-local spreads that passed min_net_spread_pct (after fees on all 4 fills).
+-- Legacy (hedged two-exchange strategy): no longer written, kept for its history.
 CREATE TABLE IF NOT EXISTS opportunities (
     ts            TIMESTAMPTZ NOT NULL,
     symbol        TEXT        NOT NULL,
@@ -46,45 +46,65 @@ CREATE TABLE IF NOT EXISTS opportunities (
     net_pct       NUMERIC     NOT NULL
 );
 SELECT create_hypertable('opportunities', 'ts', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE);
-CREATE INDEX IF NOT EXISTS opportunities_symbol_ts ON opportunities (symbol, ts DESC);
 SELECT add_retention_policy('opportunities', INTERVAL '30 days', if_not_exists => TRUE);
 
--- Paper positions (hedged pair: long on one local exchange, short on another).
+-- Follower signals that passed min_net_spread_pct with a leader move in their direction.
+CREATE TABLE IF NOT EXISTS signals (
+    ts               TIMESTAMPTZ NOT NULL,
+    symbol           TEXT        NOT NULL,
+    exchange         TEXT        NOT NULL,
+    side             TEXT        NOT NULL CHECK (side IN ('long', 'short')),
+    price            NUMERIC     NOT NULL,
+    fair             NUMERIC     NOT NULL,
+    deviation_pct    NUMERIC     NOT NULL,
+    lead_move_pct    NUMERIC     NOT NULL,
+    expected_net_pct NUMERIC     NOT NULL
+);
+SELECT create_hypertable('signals', 'ts', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE);
+CREATE INDEX IF NOT EXISTS signals_symbol_ts ON signals (symbol, ts DESC);
+SELECT add_retention_policy('signals', INTERVAL '30 days', if_not_exists => TRUE);
+
+-- One-time move of the old hedged positions table (long_exchange/short_exchange) out of the way,
+-- so the single-exchange table below can take the name. Its rows are kept as positions_hedged.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'positions' AND column_name = 'long_exchange')
+       AND to_regclass('positions_hedged') IS NULL THEN
+        ALTER TABLE positions RENAME TO positions_hedged;
+        ALTER INDEX IF EXISTS positions_pkey RENAME TO positions_hedged_pkey;
+        ALTER INDEX IF EXISTS positions_status RENAME TO positions_hedged_status;
+        ALTER INDEX IF EXISTS positions_closed_at RENAME TO positions_hedged_closed_at;
+        ALTER SEQUENCE IF EXISTS positions_id_seq RENAME TO positions_hedged_id_seq;
+    END IF;
+END $$;
+
+-- Paper positions: one leg on one local exchange (long or short).
 CREATE TABLE IF NOT EXISTS positions (
-    id                BIGSERIAL PRIMARY KEY,
-    symbol            TEXT        NOT NULL,
-    long_exchange     TEXT        NOT NULL,
-    short_exchange    TEXT        NOT NULL,
-    leverage          NUMERIC     NOT NULL,
-    margin_tmn        NUMERIC     NOT NULL,
-    long_margin       NUMERIC     NOT NULL,
-    short_margin      NUMERIC     NOT NULL,
-    long_notional     NUMERIC     NOT NULL,
-    short_notional    NUMERIC     NOT NULL,
-    long_qty          NUMERIC     NOT NULL,
-    short_qty         NUMERIC     NOT NULL,
-    entry_long_price  NUMERIC     NOT NULL,
-    entry_short_price NUMERIC     NOT NULL,
-    entry_spread_pct  NUMERIC     NOT NULL,
-    entry_net_pct     NUMERIC     NOT NULL,
-    entry_zscore      NUMERIC,
-    open_fee_long     NUMERIC     NOT NULL,
-    open_fee_short    NUMERIC     NOT NULL,
-    long_liq_price    NUMERIC     NOT NULL,
-    short_liq_price   NUMERIC     NOT NULL,
-    exit_long_price   NUMERIC,
-    exit_short_price  NUMERIC,
-    exit_spread_pct   NUMERIC,
-    close_fee_long    NUMERIC,
-    close_fee_short   NUMERIC,
-    pnl_long          NUMERIC,
-    pnl_short         NUMERIC,
-    fees_tmn          NUMERIC,
-    pnl_tmn           NUMERIC,
-    status            TEXT        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
-    close_reason      TEXT CHECK (close_reason IN ('take_profit', 'stop_loss', 'timeout', 'liquidated')),
-    opened_at         TIMESTAMPTZ NOT NULL,
-    closed_at         TIMESTAMPTZ
+    id                     BIGSERIAL PRIMARY KEY,
+    symbol                 TEXT        NOT NULL,
+    exchange               TEXT        NOT NULL,
+    side                   TEXT        NOT NULL CHECK (side IN ('long', 'short')),
+    leverage               NUMERIC     NOT NULL,
+    margin_tmn             NUMERIC     NOT NULL,
+    notional_tmn           NUMERIC     NOT NULL,
+    qty                    NUMERIC     NOT NULL,
+    entry_price            NUMERIC     NOT NULL,
+    entry_fair             NUMERIC,
+    entry_deviation_pct    NUMERIC,
+    entry_lead_move_pct    NUMERIC,
+    entry_expected_net_pct NUMERIC     NOT NULL,
+    open_fee               NUMERIC     NOT NULL,
+    liq_price              NUMERIC     NOT NULL,
+    exit_price             NUMERIC,
+    exit_deviation_pct     NUMERIC,
+    close_fee              NUMERIC,
+    fees_tmn               NUMERIC,
+    pnl_tmn                NUMERIC,
+    status                 TEXT        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    close_reason           TEXT CHECK (close_reason IN ('take_profit', 'stop_loss', 'timeout', 'liquidated')),
+    opened_at              TIMESTAMPTZ NOT NULL,
+    closed_at              TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS positions_status ON positions (status);
 CREATE INDEX IF NOT EXISTS positions_closed_at ON positions (closed_at DESC);

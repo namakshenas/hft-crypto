@@ -34,21 +34,20 @@ TEST_CONFIG = textwrap.dedent("""
       starting_capital_tmn: 100000000
       capital_split: {}
       leverage: 10
-      margin_per_trade_tmn: 10000000
-      long_leg_share: 0.5
+      margin_per_trade_tmn: 5000000
       maintenance_margin_rate: 0.005
       fee_type: taker
     strategy:
-      entry_min_net_spread_pct: 0.5
-      entry_min_zscore: 2.0
-      zscore_window_minutes: 60
-      zscore_min_samples: 3
-      entry_confirm_ticks: 2
+      entry_min_net_pct: 0.3
+      lead_min_move_pct: 0.5
+      lead_lookback_seconds: 30
+      baseline_window_minutes: 60
+      baseline_min_samples: 3
+      entry_confirm_ticks: 1
       max_open_positions: 5
       cooldown_minutes: 5
-      exit_spread_pct: 0.0
       stop_loss_pct_of_margin: 20
-      max_hold_minutes: 120
+      max_hold_minutes: 5
       depth_levels: 5
       enforce_margin_support: true
     exchanges:

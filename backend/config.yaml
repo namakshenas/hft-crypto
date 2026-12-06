@@ -8,7 +8,8 @@ http_timeout_seconds: 8
 # How often closed/suspended-market lists are refreshed (seconds).
 market_status_refresh_seconds: 300
 
-# Opportunity board: flag when net spread (after 4 fills) is above this.
+# Opportunities board: flag a signal when its expected net (after 2 fills) is above this
+# and the leader moved at least lead_min_move_pct in its direction.
 min_net_spread_pct: 0.0
 
 # If a coin is not listed under its own name, try these names in order.
@@ -22,38 +23,44 @@ paper:
   # of whatever is left; leave empty for an equal split across all locals.
   capital_split: {}
   leverage: 10
+  # Margin per position; x leverage = notional, all on ONE local exchange.
   margin_per_trade_tmn: 5000000
-  # Share of the notional on the long leg (the rest goes to the short leg).
-  long_leg_share: 0.5
   maintenance_margin_rate: 0.005
   # Fees: market orders pay the taker fee on every fill.
   fee_type: taker
 
 strategy:
-  entry_min_net_spread_pct: 0.3
-  entry_min_zscore: 2.0
-  zscore_window_minutes: 60
-  # Minimum samples in the window before a z-score is trusted.
-  zscore_min_samples: 30
+  # Follower strategy: the internationals lead, the locals follow with a delay. When the leader
+  # moves and one local exchange hasn't followed yet, trade only that exchange (long if it has
+  # to catch up upwards, short if downwards). See backend/app/opportunities.py.
+  #
+  # Entry: the leader (median international price, USDT) moved >= lead_min_move_pct within
+  # lead_lookback_seconds, the local exchange lags its usual premium in that direction, and the
+  # expected result of catching up (at that exchange's own bid/ask, after open + close fees)
+  # is >= entry_min_net_pct.
+  entry_min_net_pct: 0.3
+  lead_min_move_pct: 0.5
+  lead_lookback_seconds: 30
+  # Each exchange's usual premium over the internationals (rolling mean) and the samples
+  # needed before it is trusted (30 = 5 minutes at 10 s ticks).
+  baseline_window_minutes: 60
+  baseline_min_samples: 30
   entry_confirm_ticks: 1
   max_open_positions: 5
   cooldown_minutes: 5
-  exit_spread_pct: 0.0
+  # Close: back at its usual premium and profitable after all fees (take profit), loss >= this
+  # % of margin (stop loss), max_hold_minutes (timeout: the locals that follow do so within
+  # ~1-3 minutes), or liquidation.
   stop_loss_pct_of_margin: 20
-  max_hold_minutes: 120
-  # Order-book levels summed when checking that depth covers the trade size.
+  max_hold_minutes: 5
+  # Order-book levels walked for fill prices.
   depth_levels: 5
-  # Only open a position when the long exchange allows leveraged longs and the
-  # short exchange allows shorts for that coin (lists under `exchanges` below).
+  # Only open when the exchange allows a leveraged long / a short for that coin
+  # (margin_long / margin_short under `exchanges` below).
   enforce_margin_support: true
-  # Take-profit exits when the spread is back at its rolling mean, so a trade only captures
-  # (gross - mean). With this on, entry also needs  gross - max(mean, exit_spread_pct) - fees
-  # >= entry_min_net_spread_pct, so pairs with a persistent spread aren't entered for a loss.
-  entry_net_to_mean: true
-  # Skip a leg whose own bid/ask gap is wider than this (%): an illiquid book whose prices
-  # can't be traded at size and can't be marked reliably.
+  # Skip an exchange whose own bid/ask gap is wider than this (%): an illiquid book whose
+  # prices can't be traded at size and can't be marked reliably.
   max_book_spread_pct: 1.0
-
 
 # Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange.
 # margin_long / margin_short: "*" = every coin, or a list of coins, or [] = none.

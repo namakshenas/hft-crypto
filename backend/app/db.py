@@ -19,14 +19,12 @@ SCHEMA_PATH = BACKEND_DIR / "schema.sql"
 SCHEMA_LOCK_ID = 7_400_131  # advisory lock so two workers never apply the schema at once
 
 POSITION_COLUMNS = [
-    "symbol", "long_exchange", "short_exchange", "leverage", "margin_tmn", "long_margin", "short_margin",
-    "long_notional", "short_notional", "long_qty", "short_qty", "entry_long_price", "entry_short_price",
-    "entry_spread_pct", "entry_net_pct", "entry_zscore", "open_fee_long", "open_fee_short",
-    "long_liq_price", "short_liq_price", "status", "opened_at",
+    "symbol", "exchange", "side", "leverage", "margin_tmn", "notional_tmn", "qty", "entry_price",
+    "entry_fair", "entry_deviation_pct", "entry_lead_move_pct", "entry_expected_net_pct",
+    "open_fee", "liq_price", "status", "opened_at",
 ]
 CLOSE_COLUMNS = [
-    "exit_long_price", "exit_short_price", "exit_spread_pct", "close_fee_long", "close_fee_short",
-    "pnl_long", "pnl_short", "fees_tmn", "pnl_tmn", "status", "close_reason", "closed_at",
+    "exit_price", "exit_deviation_pct", "close_fee", "fees_tmn", "pnl_tmn", "status", "close_reason", "closed_at",
 ]
 
 
@@ -82,15 +80,17 @@ class Database:
                 columns=["ts", "exchange", "symbol", "quote_ccy", "bid", "ask", "bid_qty", "ask_qty", "exchange_ts"],
             )
 
-    async def insert_opportunities(self, ts: datetime, opps: list[Opportunity]) -> None:
-        if not opps:
+    async def insert_signals(self, ts: datetime, opps: list[Opportunity]) -> None:
+        """Flagged follower signals (every value is set for a flagged one)."""
+        records = [(ts, o.symbol, o.exchange, o.side, o.price, o.fair, o.deviation_pct, o.lead_move_pct,
+                    o.expected_net_pct) for o in opps if o.flagged]
+        if not records:
             return
-        records = [(ts, o.symbol, o.buy_exchange, o.sell_exchange, o.buy_ask, o.sell_bid, o.gross_pct, o.net_pct)
-                   for o in opps]
         async with self.pool.acquire() as con:
             await con.copy_records_to_table(
-                "opportunities", records=records,
-                columns=["ts", "symbol", "buy_exchange", "sell_exchange", "buy_ask", "sell_bid", "gross_pct", "net_pct"],
+                "signals", records=records,
+                columns=["ts", "symbol", "exchange", "side", "price", "fair", "deviation_pct", "lead_move_pct",
+                         "expected_net_pct"],
             )
 
     # ---- paper store (see paper.Store)
@@ -130,19 +130,15 @@ class Database:
                           MIN(opened_at) AS first_opened_at
                    FROM positions WHERE status = 'closed'"""
             )
-            legs = await con.fetch(
-                """SELECT exchange, SUM(pnl) AS pnl FROM (
-                       SELECT long_exchange AS exchange, pnl_long AS pnl FROM positions WHERE status = 'closed'
-                       UNION ALL
-                       SELECT short_exchange, pnl_short FROM positions WHERE status = 'closed'
-                   ) t GROUP BY exchange"""
+            per_ex = await con.fetch(
+                "SELECT exchange, SUM(pnl_tmn) AS pnl FROM positions WHERE status = 'closed' GROUP BY exchange"
             )
         out = dict(row)
-        out["ex_realized"] = {r["exchange"]: r["pnl"] for r in legs}
+        out["ex_realized"] = {r["exchange"]: r["pnl"] for r in per_ex}
         return out
 
-    async def load_local_quotes_since(self, since, exchanges: list[str]) -> list:
-        """Stored quotes of the given exchanges since `since`, oldest first (for z-score warm-up)."""
+    async def load_quotes_since(self, since, exchanges: list[str]) -> list:
+        """Stored quotes of the given exchanges since `since`, oldest first (for the baseline warm-up)."""
         async with self.pool.acquire() as con:
             rows = await con.fetch(
                 "SELECT ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty FROM quotes "

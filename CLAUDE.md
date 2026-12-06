@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 ## Project
-Arbitrage-hunting web app. It compares crypto prices across Iranian (local) and international exchanges, finds arbitrage opportunities **between local exchanges**, and paper-trades them with leveraged positions.
+Lead-lag ("follower") trading web app. It compares crypto prices across Iranian (local) and international exchanges. The internationals lead and the locals follow with a delay: when the international price moves and **one local exchange hasn't followed yet**, the app paper-trades that exchange alone (long or short, leveraged) and closes once it has caught up. **One exchange per position, never two-sided.**
 
 - Currency: **Toman (TMN)**. Display with thousands separators (e.g. `12,345,678`).
 - Fetch interval: **10 seconds**.
@@ -28,7 +28,7 @@ QUOTE_STABLECOIN=USDT
 - Backend: Python 3.12, asyncio, `httpx`, FastAPI. Packages managed with **uv** (never pip): dependencies in `backend/pyproject.toml`, exact versions in `backend/uv.lock` (commit it). Add a package with `cd backend && uv add <pkg>` (`uv add --dev` for test tools).
 - International exchanges: `ccxt`
 - Local exchanges: one small adapter per exchange (public REST endpoints)
-- DB: PostgreSQL + TimescaleDB, accessed with `asyncpg` and plain SQL (no ORM). Schema in one `backend/schema.sql`, applied at startup with `CREATE ... IF NOT EXISTS` (idempotent). Any later change to an existing table is added to `schema.sql` as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
+- DB: PostgreSQL + TimescaleDB, accessed with `asyncpg` and plain SQL (no ORM). Schema in one `backend/schema.sql`, applied at startup with `CREATE ... IF NOT EXISTS` (idempotent). Any later change to an existing table is added to `schema.sql` as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` (a structural replacement uses a guarded one-time `DO` block that keeps the old data, as for `positions_hedged`).
 - Live updates: Server-Sent Events (SSE) from FastAPI
 - Frontend: Next.js (App Router) + TypeScript + Tailwind + shadcn/ui
 - Run: Docker Compose (`db`, `backend`, `frontend`). Dev via `run.sh`, production via `deploy.sh` on Ubuntu 22.04
@@ -41,69 +41,78 @@ QUOTE_STABLECOIN=USDT
    - `synthetic_bid = intl_bid_usdt × local_usdt_bid_tmn`
    - `synthetic_ask = intl_ask_usdt × local_usdt_ask_tmn`
    - Example: BTC on Binance → Binance-Nobitex, Binance-Wallex, Binance-Bitpin, Binance-Tabdeal.
-   - Synthetic prices are a **reference** (global fair value), never trade targets.
+   - Synthetic prices are a **reference** (global fair value) that drives the signal; trades always happen at local bid/ask, never at synthetic prices.
 5. Drop any quote older than 15 seconds (stale) or from a closed market.
 6. Use `Decimal` in Python and `NUMERIC` in Postgres. Never floats for money.
 
-## Opportunity logic (locals only)
-For each coin and each ordered pair of local exchanges (A, B):
-- `gross_spread_pct = (bid_B - ask_A) / ask_A × 100`
-- `net_spread_pct = gross_spread_pct - open fees (both legs) - close fees (both legs)`
-- Flag an opportunity when `net_spread_pct > MIN_NET_SPREAD_PCT` (config).
-
 ## Role of each exchange group (important)
-- **Local exchanges are the only trading venues.** Every simulated trade (opening and closing positions, both legs) happens on local exchanges, at local bid/ask prices, with local fees.
-- **International exchanges are for price reference only.** They are the market leaders: local prices tend to follow them with a delay. Never simulate a trade on an international exchange.
-- Use internationals to add context to local opportunities:
-  - **Fair value:** median of the synthetic international prices per coin. Each local exchange gets its own reference: internationals converted at **that exchange's own USDT/TMN rate** (median across internationals).
-  - **Premium/discount:** each local exchange's deviation from its own reference (so its USDT premium is not counted as a coin premium).
-  - **Direction hint:** when a local spread opens, show which leg is out of line with fair value (the one expected to move back). Show it as a label in the UI; don't block trades on it.
+- **Local exchanges are the only trading venues.** Every simulated trade (open and close) happens on one local exchange, at its bid/ask, with its fees.
+- **International exchanges are the leaders, used for price reference only.** Never simulate a trade on an international exchange.
+- **Fair value per local exchange:** internationals converted at **that exchange's own USDT/TMN rate**, median across internationals (so its USDT premium is not counted as a coin premium).
+- **Premium:** `premium_pct = (local mid − fair) / fair × 100`. **Baseline** = its rolling mean (the exchange's usual premium for that coin, `baseline_window_minutes`, default **60**).
+- **Lag:** `deviation_pct = premium_pct − baseline_pct` (< 0: below its usual level, has to catch up upwards; > 0: above).
+- **Leader move:** % change of the median international mid (in USDT) over `lead_lookback_seconds` (default **30**).
+
+## Signal logic (`opportunities.py`)
+For each coin and each local exchange, every tick:
+- `side = long` if `deviation_pct < 0`, else `short` (the direction catching up implies).
+- Expected exit once caught up: `target_mid = fair × (1 + baseline_pct/100)`; a long exits at `target_mid × bid/mid`, a short at `target_mid × ask/mid` (the exchange keeps its own bid/ask gap).
+- `expected_gross_pct` = long `(exit − ask)/ask × 100`, short `(bid − exit)/bid × 100`.
+- `expected_net_pct = expected_gross_pct − round-trip fee` (2 fills on that exchange: open + close).
+- Flag a signal (stored in `signals`) when `expected_net_pct > min_net_spread_pct` and the leader moved ≥ `lead_min_move_pct` in the signal's direction.
+
+Measured on stored data (Dec 2026): Tabdeal and Bitpin follow within ~10–20 s, Nobitex within ~1–3 min, Wallex barely follows. Small leader moves (~0.3%) don't pay the ~0.5% fees + bid/ask gap; roughly a ≥ 0.7–1% leader move is needed to break even.
 
 ## Paper trading
-- Strategy: hedged convergence. Long on the cheaper exchange (A), short on the more expensive one (B), both at **10x** leverage (config). Close both legs when the spread converges (or on stop-loss / max holding time).
-- Capital: 100M Toman, split across the 4 local exchanges (config, default equal split).
-- Apply **open and close fees for local exchanges only**, for both legs.
-- Track per position: entry/exit prices, notional, margin, fees, PnL in Toman, estimated liquidation price.
-- If a leg's estimated liquidation is hit, close the position as liquidated.
+- Strategy: **follower, one exchange per position.** Leader up + local lagging below → long there; leader down + local lagging above → short there. **10x** leverage (config). Never a second leg, never a hedge.
+- Capital: 100M Toman, split across the 4 local exchanges (config, default equal split). A position uses the capital of its own exchange.
+- Apply **open and close fees of that local exchange** (2 fills per trade).
+- Track per position: exchange, side, entry/exit price, qty, notional, margin, fees, PnL in Toman, estimated liquidation price, plus the leader move, lag and expected net at entry.
+- If the estimated liquidation price is hit, close the position as liquidated (it loses its whole margin).
 
 ### Strategy (when to open and close)
 Evaluate on every price tick (every 10 s). All numbers are defaults in `config.yaml`.
 
 **Open** a position only when ALL are true:
-1. `net_spread_pct` (after open + close fees on both legs) ≥ `entry_min_net_spread_pct` (default **0.3%**). With `entry_net_to_mean` (default on), the net measured only down to the spread's rolling mean (`gross − max(mean, exit_spread_pct) − fees`, where take-profit exits) must also clear it, so pairs with a persistent spread aren't entered for a loss.
-2. Spread z-score vs its rolling mean ≥ `entry_min_zscore` (default **2.0**, window `zscore_window` default **1 hour**). This skips pairs that are always priced differently.
-3. The condition holds for `entry_confirm_ticks` consecutive ticks (default **1** = enter on the first tick that passes; set 2+ to wait for confirmation).
-4. All quotes are fresh and order-book depth covers the trade size. Entry prices are the **average fill walking the book levels** for the trade size (not the best price), and the net spread (and net to mean) is re-checked at those fill prices. Each leg's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**): wider books are too illiquid to trade or mark.
-5. No open position on the same coin on either exchange (legs never stack: one bad quote can't open several positions); open positions < `max_open_positions` (default **5**); the pair is not in cooldown (`cooldown_minutes`, default **5** after its last close).
+1. The baseline is warm (≥ `baseline_min_samples`, default **30** ticks) and the international price is fresh.
+2. The leader moved ≥ `lead_min_move_pct` (default **0.5%**) within `lead_lookback_seconds` (default **30**), in the direction this exchange has to catch up.
+3. `expected_net_pct` ≥ `entry_min_net_pct` (default **0.3%**), after open + close fees.
+4. The condition holds for `entry_confirm_ticks` consecutive ticks on the same side (default **1** = enter on the first tick that passes).
+5. The quote is fresh and the book covers the trade size. The entry price is the **average fill walking the book levels** (not the best price), and the expected net is re-checked at that fill (exit also walked for the same quantity). The exchange's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**).
+6. The exchange allows a leveraged long / a short for that coin (`margin_long` / `margin_short`, enforced by `enforce_margin_support`).
+7. **One position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); open positions < `max_open_positions` (default **5**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
 
-**Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of capital) × leverage (default **10x**) = 50M Toman notional (25M per leg at an even split; smaller trades fit thin local order books).
+**Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of capital) × leverage (default **10x**) = 50M Toman notional, all on one exchange.
 
 **Close** at the first of:
-- **Take profit:** spread is back to its rolling mean (or below `exit_spread_pct`) AND PnL after all fees (open fees already paid + estimated close fees) > 0.
-- **Stop loss:** unrealized loss ≥ `stop_loss_pct_of_margin` (default **20%**).
-- **Max holding time:** `max_hold_minutes` (default **120**).
-- **Liquidation:** either leg hits its estimated liquidation price.
+- **Take profit:** the exchange has caught up (lag back to ≥ 0 for a long, ≤ 0 for a short) AND PnL after all fees (open fee already paid + estimated close fee) > 0.
+- **Stop loss:** unrealized loss ≥ `stop_loss_pct_of_margin` (default **20%**, i.e. a 2% adverse move at 10x).
+- **Max holding time:** `max_hold_minutes` (default **5**: the exchanges that follow do so within ~1–3 min).
+- **Liquidation:** the estimated liquidation price is hit.
 
 Record the close reason (`take_profit`, `stop_loss`, `timeout`, `liquidated`) on each position.
 
-The rolling spread history is rebuilt from stored quotes at startup, so a restart doesn't wait for `zscore_min_samples` new ticks.
+The premium baselines (and leader history) are rebuilt from stored quotes (locals + internationals) at startup, so a restart doesn't wait for `baseline_min_samples` new ticks.
 
-Fee check: each trade has 4 fills (open + close × 2 legs), charged on leveraged notional. Validate at startup that `entry_min_net_spread_pct` is computed after these fees, and show trades per day and win rate on the portfolio page.
+Fee check: each trade has 2 fills (open + close on one exchange), charged on leveraged notional. Validate at startup that `entry_min_net_pct` is computed after these fees, and show trades per day and win rate on the portfolio page.
+
+**Risk:** the position is unhedged. If the leader reverses before the local follows, it loses; leverage magnifies it. This is a directional bet on the lag, not arbitrage.
 
 ### Real-time PnL
 Recalculate on every price tick (every 10 s) and push to the frontend over SSE.
 - **Unrealized PnL (open positions):** mark to market at the price you would close at right now:
-  - long leg: close at the local **bid** (average fill walking the bid levels for the position size)
-  - short leg: close at the local **ask** (average fill walking the ask levels)
-  - subtract the estimated **close fees** for both legs (open fees are already paid)
-  - show per leg and per position, in Toman and as % of margin
-- **Realized PnL (closed positions):** final PnL after all open and close fees.
+  - long: close at the local **bid** (average fill walking the bid levels for the position size)
+  - short: close at the local **ask** (average fill walking the ask levels)
+  - subtract the estimated **close fee** (the open fee is already paid)
+  - show per position, in Toman and as % of margin
+- **Realized PnL (closed positions):** final PnL after the open and the close fee.
 - **Portfolio totals:** equity = 100M starting capital + realized PnL + unrealized PnL; also show total fees paid, used margin, free margin, and per-exchange balances.
-- If a leg's price is stale, keep its last value and mark the position as "stale" in the UI.
+- If a position's price is stale, keep its last value and mark it "stale" in the UI.
 
 ## Config (`backend/config.yaml`)
 Exchange and coin **lists** live in `.env` (see above). Per-exchange details, keyed by the exchange names from `.env`, live here:
-- fetch interval, stale threshold, min net spread, leverage, capital split
+- fetch interval, stale threshold, board threshold (`min_net_spread_pct`), leverage, capital split, margin per trade
+- the strategy numbers above (`strategy:` section)
 - per-exchange fees: `maker`, `taker` (placeholder values, **verify on each exchange before relying on them**)
 - whether each local exchange supports leverage/shorting per coin
 - symbol mapping per exchange (e.g. `GRAM: TON`)
@@ -111,8 +120,9 @@ Exchange and coin **lists** live in `.env` (see above). Per-exchange details, ke
 ## Database (TimescaleDB)
 - `quotes` (hypertable): `ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty, exchange_ts`
   - USDT/TMN rates of local exchanges are stored here too (`symbol = 'USDT'`).
-- `opportunities`: `ts, symbol, buy_exchange, sell_exchange, buy_ask, sell_bid, gross_pct, net_pct`
-- `positions`: `id, symbol, long_exchange, short_exchange, leverage, margin_tmn, entry_*, exit_*, fees_tmn, pnl_tmn, status, close_reason, opened_at, closed_at`
+- `signals` (hypertable, 30-day retention): `ts, symbol, exchange, side, price, fair, deviation_pct, lead_move_pct, expected_net_pct` (flagged signals only)
+- `positions`: `id, symbol, exchange, side, leverage, margin_tmn, notional_tmn, qty, entry_price, entry_fair, entry_deviation_pct, entry_lead_move_pct, entry_expected_net_pct, open_fee, liq_price, exit_price, exit_deviation_pct, close_fee, fees_tmn, pnl_tmn, status, close_reason, opened_at, closed_at`
+- Legacy, no longer written: `opportunities` (old local-pair spreads) and `positions_hedged` (the old two-leg positions table, renamed once by `schema.sql`; its rows are kept).
 - `equity_snapshots` (hypertable): `ts, equity_tmn, realized_tmn, unrealized_tmn, fees_tmn, used_margin_tmn`, written every tick.
 - Synthetic prices are computed in a SQL view or in code. Don't store them.
 - Add a retention/compression policy on `quotes`.
@@ -120,8 +130,8 @@ Exchange and coin **lists** live in `.env` (see above). Per-exchange details, ke
 ## Frontend (minimal)
 All pages sit behind the login (see Login below). Pages built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner):
 1. **Live prices**: coin × exchange table in Toman (locals + synthetic internationals).
-2. **Opportunities**: spread matrix (buy exchange × sell exchange) for a selected coin, plus a board of the best current opportunities, color-coded by net spread.
-3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and spread history are kept).
+2. **Opportunities**: a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin), plus a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net.
+3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
 4. **Health**: last update time and error count per exchange.
 
 No charting library unless explicitly asked.
@@ -150,8 +160,8 @@ backend/
     adapters/        # nobitex.py, wallex.py, bitpin.py, tabdeal.py, international.py (ccxt)
     collector.py     # 10s fetch loop, normalizes quotes, writes to DB
     pricing.py       # unit conversion, synthetic prices
-    opportunities.py # spread + fee calculation
-    paper.py         # paper-trading engine
+    opportunities.py # follower signals: premium baselines, leader move, expected net after fees
+    paper.py         # paper-trading engine (one exchange per position)
     api.py           # FastAPI REST + SSE
     db.py            # asyncpg pool, applies schema.sql at startup, queries
     config.py

@@ -44,7 +44,7 @@ require_session = SessionGuard(lambda: SESSION_SECRET)
 
 
 def validate_fees() -> None:
-    """Startup check: the entry threshold is a NET spread, after the 4 fills of each trade."""
+    """Startup check: the entry threshold is a NET result, after the 2 fills of each trade."""
     st = settings.strategy
     locals_ = available_local_exchanges(settings)
     rows = fee_report(settings, locals_)
@@ -54,14 +54,15 @@ def validate_fees() -> None:
     for name in locals_:
         if settings.fee(name) <= 0:
             log.warning("Fee check: %s has a %s fee of 0; verify config.yaml", name, settings.paper.fee_type)
-    if st.entry_min_net_spread_pct <= 0:
-        log.warning("Fee check: entry_min_net_spread_pct=%s is not above zero: trades would not cover fees",
-                    st.entry_min_net_spread_pct)
+    if st.entry_min_net_pct <= 0:
+        log.warning("Fee check: entry_min_net_pct=%s is not above zero: trades would not cover fees",
+                    st.entry_min_net_pct)
     log.info(
-        "Fee check: entry needs a NET spread >= %s%% after 4 %s fills (open+close, both legs, on leveraged "
-        "notional). Worst pair %s->%s pays %s%% round trip, so needs a gross spread >= %s%%.",
-        st.entry_min_net_spread_pct, settings.paper.fee_type, worst["buy_exchange"], worst["sell_exchange"],
-        worst["round_trip_fee_pct"], worst["gross_needed_pct"],
+        "Fee check: entry needs an expected NET result >= %s%% after 2 %s fills (open + close on one "
+        "exchange, on leveraged notional). Dearest exchange %s pays %s%% round trip, so the lag it must "
+        "make up (at its own bid/ask) is >= %s%%.",
+        st.entry_min_net_pct, settings.paper.fee_type, worst["exchange"], worst["round_trip_fee_pct"],
+        worst["gross_needed_pct"],
     )
 
 
@@ -170,14 +171,14 @@ async def meta():
         "paper": {
             "starting_capital_tmn": p.starting_capital_tmn, "capital_split": p.capital_split,
             "leverage": p.leverage, "margin_per_trade_tmn": p.margin_per_trade_tmn,
-            "long_leg_share": p.long_leg_share,
         },
         "strategy": {
-            "entry_min_net_spread_pct": st.entry_min_net_spread_pct, "entry_min_zscore": st.entry_min_zscore,
-            "zscore_window_minutes": st.zscore_window_minutes, "entry_confirm_ticks": st.entry_confirm_ticks,
+            "entry_min_net_pct": st.entry_min_net_pct, "lead_min_move_pct": st.lead_min_move_pct,
+            "lead_lookback_seconds": st.lead_lookback_seconds,
+            "baseline_window_minutes": st.baseline_window_minutes, "entry_confirm_ticks": st.entry_confirm_ticks,
             "max_open_positions": st.max_open_positions, "cooldown_minutes": st.cooldown_minutes,
-            "exit_spread_pct": st.exit_spread_pct, "stop_loss_pct_of_margin": st.stop_loss_pct_of_margin,
-            "max_hold_minutes": st.max_hold_minutes,
+            "stop_loss_pct_of_margin": st.stop_loss_pct_of_margin, "max_hold_minutes": st.max_hold_minutes,
+            "max_book_spread_pct": st.max_book_spread_pct,
         },
     })
 

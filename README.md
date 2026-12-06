@@ -1,8 +1,9 @@
 # Arbitrage Monitor
 
 Compares crypto prices on Iranian exchanges (Nobitex, Wallex, Bitpin, Tabdeal) with
-international ones (Binance, OKX, Bybit, as a price reference), finds spreads **between local
-exchanges**, and paper-trades them as hedged, leveraged pairs. Paper money only.
+international ones (Binance, OKX, Bybit). The internationals lead and the locals follow with a
+delay: when the international price moves and one local exchange hasn't followed yet, the app
+paper-trades **that one exchange** (long or short, leveraged) until it catches up. Paper money only.
 
 The full spec is in [CLAUDE.md](CLAUDE.md).
 
@@ -43,10 +44,10 @@ build cache afterwards, rotates container logs and caps the system journal at 20
 
 ```
 backend/app/adapters/   one adapter per local exchange + ccxt for internationals
-backend/app/collector.py 10 s loop: fetch → store → spreads → paper engine → SSE
+backend/app/collector.py 10 s loop: fetch → store → signals → paper engine → SSE
 backend/app/pricing.py   staleness, synthetic prices, fair value, premiums
-backend/app/opportunities.py  spreads, 4-fill fees, z-scores, direction hints
-backend/app/paper.py     paper-trading engine
+backend/app/opportunities.py  follower signals: usual premium, lag, leader move, expected net
+backend/app/paper.py     paper-trading engine (one exchange per position)
 backend/app/api.py       FastAPI REST + SSE + login
 backend/schema.sql       applied at every start (idempotent)
 frontend/                Next.js + shadcn/ui; app/api/[...path] proxies /api to the backend

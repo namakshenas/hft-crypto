@@ -51,7 +51,7 @@ QUOTE_STABLECOIN=USDT
 - **Fair value per local exchange:** internationals converted at **that exchange's own USDT/TMN rate**, median across internationals (so its USDT premium is not counted as a coin premium).
 - **Premium:** `premium_pct = (local mid − fair) / fair × 100`. **Baseline** = its rolling mean (the exchange's usual premium for that coin, `baseline_window_minutes`, default **60**).
 - **Lag:** `deviation_pct = premium_pct − baseline_pct` (< 0: below its usual level, has to catch up upwards; > 0: above).
-- **Leader move:** % change of the median international mid (in USDT) over `lead_lookback_seconds` (default **30**).
+- **Leader move:** % change of the median international mid (in USDT) over `lead_lookback_seconds` (default **60**).
 
 ## Signal logic (`opportunities.py`)
 For each coin and each local exchange, every tick:
@@ -75,12 +75,14 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 
 **Open** a position only when ALL are true:
 1. The baseline is warm (≥ `baseline_min_samples`, default **30** ticks) and the international price is fresh.
-2. The leader moved ≥ `lead_min_move_pct` (default **0.3%**: more trades for testing, though below the measured ~0.7–1% break-even) within `lead_lookback_seconds` (default **30**), in the direction this exchange has to catch up.
-3. `expected_net_pct` ≥ `entry_min_net_pct` (default **0.3%**), after open + close fees.
+2. The leader moved ≥ `lead_min_move_pct` (default **0.2%**) within `lead_lookback_seconds` (default **60**), in the direction this exchange has to catch up.
+3. `expected_net_pct` ≥ `entry_min_net_pct` (default **0.1%**), after open + close fees.
+
+   These defaults are loosened for more trades in paper testing; the measured break-even leader move is ~0.7–1%, so expect many small losses.
 4. The condition holds for `entry_confirm_ticks` consecutive ticks on the same side (default **1** = enter on the first tick that passes).
 5. The quote is fresh and the book covers the trade size. The entry price is the **average fill walking the book levels** (not the best price), and the expected net is re-checked at that fill (exit also walked for the same quantity). The exchange's own bid/ask gap must be ≤ `max_book_spread_pct` (default **1%**).
 6. The exchange allows a leveraged long / a short for that coin (`margin_long` / `margin_short`, enforced by `enforce_margin_support`).
-7. **One position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); open positions < `max_open_positions` (default **5**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
+7. Never two positions on the same coin and exchange. With `one_position_per_coin: true` also only **one position per coin** across all exchanges (one leader move → one bet; signals are evaluated best expected net first, so the best exchange gets it); the default is **false** (the same coin may be open on several exchanges at once); open positions < `max_open_positions` (default **5**); that coin on that exchange is not in cooldown (`cooldown_minutes`, default **5** after its last close); enough free margin on that exchange.
 
 **Size:** `margin_per_trade_tmn` (default **5,000,000** Toman = 5% of one exchange's capital) × leverage (default **10x**) = 50M Toman notional, all on one exchange.
 

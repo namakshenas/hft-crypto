@@ -178,7 +178,7 @@ async def meta():
             "baseline_window_minutes": st.baseline_window_minutes, "entry_confirm_ticks": st.entry_confirm_ticks,
             "max_open_positions": st.max_open_positions, "cooldown_minutes": st.cooldown_minutes,
             "stop_loss_pct_of_margin": st.stop_loss_pct_of_margin, "max_hold_minutes": st.max_hold_minutes,
-            "max_book_spread_pct": st.max_book_spread_pct,
+            "max_book_spread_pct": st.max_book_spread_pct, "one_position_per_coin": st.one_position_per_coin,
         },
     })
 

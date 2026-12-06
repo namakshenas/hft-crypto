@@ -306,3 +306,16 @@ def test_capital_per_exchange_gives_each_local_the_same_amount(tmp_path):
 def test_capital_split_of_the_total_without_per_exchange(settings):
     assert settings.paper.starting_capital_tmn == D("100000000")
     assert settings.capital_for("nobitex") == D("25000000")
+
+
+async def test_same_coin_on_several_exchanges_when_allowed(settings):
+    from dataclasses import replace
+    s = replace(settings, strategy=replace(settings.strategy, one_position_per_coin=False))
+    engine = PaperEngine(s, MemoryStore(), s.local_exchanges)
+    v = view_at(T0, "999", "1000", extra={("BTC", "wallex"): ("998", "999")})
+    best, other = sig(v, "1010", ex="wallex"), sig(v, "1010")
+    await engine.on_tick(v, [best, other])
+    assert sorted(p.exchange for p in engine.open.values()) == ["nobitex", "wallex"]
+    again = sig(v, "1010", ex="wallex")                              # but never twice on one exchange
+    await engine.on_tick(v, [again])
+    assert len(engine.open) == 2 and again.blocked == "BTC already open on wallex"

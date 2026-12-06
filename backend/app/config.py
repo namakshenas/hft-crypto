@@ -70,6 +70,7 @@ class StrategyConfig:
     depth_levels: int
     enforce_margin_support: bool
     max_book_spread_pct: Decimal = Decimal("1")
+    one_position_per_coin: bool = True  # False: a coin may be open on several exchanges at once
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         depth_levels=int(s.get("depth_levels", 5)),
         enforce_margin_support=bool(s.get("enforce_margin_support", True)),
         max_book_spread_pct=D(s.get("max_book_spread_pct", "1")),
+        one_position_per_coin=bool(s.get("one_position_per_coin", True)),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

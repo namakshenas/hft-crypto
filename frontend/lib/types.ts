@@ -28,6 +28,7 @@ export interface Meta {
     stop_loss_pct_of_margin: Dec;
     max_hold_minutes: number;
     max_book_spread_pct: Dec;
+    one_position_per_coin: boolean;
   };
 }
 

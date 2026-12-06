@@ -331,8 +331,9 @@ class PaperEngine:
         and quantity from walking the order book for the trade size.
         """
         st, p = self.s.strategy, self.s.paper
-        for pos in self.open.values():      # one position per coin: one leader move, one bet
-            if pos.symbol == opp.symbol:
+        for pos in self.open.values():
+            # one_position_per_coin: one leader move, one bet. Otherwise one per (coin, exchange).
+            if pos.symbol == opp.symbol and (st.one_position_per_coin or pos.exchange == opp.exchange):
                 return f"{opp.symbol} already open on {pos.exchange}", None
         if len(self.open) >= st.max_open_positions:
             return "max open positions", None

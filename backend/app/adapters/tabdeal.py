@@ -8,6 +8,8 @@ from .base import TMN, BaseAdapter, Quote, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api1.tabdeal.org/r"
+# Binance-style depth endpoint: only these `limit` values are valid.
+DEPTH_LIMITS = (5, 10, 20, 50, 100)
 
 
 class TabdealAdapter(BaseAdapter):
@@ -20,7 +22,8 @@ class TabdealAdapter(BaseAdapter):
     async def fetch(self, symbols: list[str]) -> list[Quote]:
         await self.maybe_refresh_status()
         sem = asyncio.Semaphore(self.max_concurrency)
-        limit = max(5, self.settings.strategy.depth_levels)
+        want = self.settings.strategy.depth_levels
+        limit = next((x for x in DEPTH_LIMITS if x >= want), DEPTH_LIMITS[-1])
 
         async def one(coin: str) -> Quote | None:
             sym = self.resolve(coin, lambda c: f"{c}IRT")

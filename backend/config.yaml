@@ -61,7 +61,10 @@ strategy:
   stop_loss_pct_of_margin: 20
   max_hold_minutes: 5
   # Order-book levels walked for fill prices.
-  depth_levels: 5
+  # Only changes how many levels are kept from the books we already download: Nobitex, Wallex
+  # (one call for all markets) and Bitpin send ~20+ levels anyway; Tabdeal gets `limit=20` on
+  # the same calls. The number of requests (and so the rate-limit risk) does not change.
+  depth_levels: 20
   # Only open when the exchange allows a leveraged long / a short for that coin
   # (margin_long / margin_short under `exchanges` below).
   enforce_margin_support: true

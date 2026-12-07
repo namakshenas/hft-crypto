@@ -88,6 +88,8 @@ class Market:
     seen: set[str] = field(default_factory=set)
     seen_order: deque = field(default_factory=lambda: deque(maxlen=SEEN_KEYS))
     trades_error: str | None = None
+    cooldown_until: datetime | None = None   # no new bid before this (after a forced market exit)
+    cooldown_reason: str | None = None
     # live view
     book: dict | None = None
     status: str = "waiting for data"
@@ -203,6 +205,8 @@ class MarketMaker:
                 m = self.markets.setdefault((r["exchange"], r["symbol"]), Market(r["exchange"], r["symbol"]))
                 self.cash.setdefault(r["exchange"], ZERO)
             self._book(m, r["side"], r["price"], r["qty"], r["fee_tmn"], r["liquidity"], r["ts"])
+            if r["liquidity"] == "taker":       # a forced exit: its re-entry cooldown survives a restart
+                self._start_cooldown(m, r["reason"], r["ts"])
             self.recent_fills.appendleft(r)
         if rows:
             log.info("Restored %d fills", len(rows))
@@ -318,9 +322,11 @@ class MarketMaker:
         for ex in self.exchanges:
             first = list(self.priority_symbols(ex))
             slots = max(0, self.s.max_quoted(ex) - sum(1 for c in first if self.markets[(ex, c)].bid))
-            cands = [m.symbol for m in self._ranked(ex, books) if m.symbol not in first][:slots]
+            cands = [m.symbol for m in self._ranked(ex, books)
+                     if m.symbol not in first and not self._cooling(m, now)][:slots]
             scan = [m for c in self.s.coins
                     if (m := self.markets[(ex, c)]).symbol not in first + cands and m.key in books
+                    and not self._cooling(m, now)
                     and (e := self.evaluate(m, books[m.key])).our_bid is not None
                     and e.spread_pct <= self.s.mm.max_spread_pct and e.captured_pct >= e.required_pct]
             scan.sort(key=lambda m: (m.activity_at is not None, m.activity_at or now))
@@ -385,7 +391,9 @@ class MarketMaker:
                     m.mark_value = m.mark_price * m.inv_qty * (1 - self.s.taker_fee(m.exchange))
                     m.marked_at = now
             elif m.inv_qty > 0:
-                m.stale = True                      # keep the last mark; no decisions on it
+                m.stale = True                      # keep the last mark price; no decisions on it
+                if m.mark_price is not None:        # but value what is held now (a fill may have changed it)
+                    m.mark_value = m.mark_price * m.inv_qty * (1 - self.s.taker_fee(m.exchange))
 
             # 2. inventory risk: sell at market
             if q is not None and m.inv_qty > 0:
@@ -398,16 +406,29 @@ class MarketMaker:
                 if reason:
                     events.append(await self._fill(m, "sell", m.mark_price, m.inv_qty, "taker", reason, now))
                     m.mark_value = m.mark_price = None
+                    self._start_cooldown(m, reason, now)
 
-        # 3. quote again
+        # 3. quote again. The quoting slots go to the best markets that can quote this tick (trades
+        # fetched), and every bid placed reserves its Toman, so bids filling together can't overdraw.
         for ex in self.exchanges:
-            selected = {m.symbol for m in self._ranked(ex, books)[: self.s.max_quoted(ex)]}
+            able = [m for m in self._ranked(ex, books) if m.synced and not self._cooling(m, now)]
+            selected = {m.symbol for m in able[: self.s.max_quoted(ex)]}
+            free = self.cash.get(ex, ZERO)
             for c in self.s.coins:
                 m = self.markets[(ex, c)]
-                self._quote(m, books.get(m.key), m.symbol in selected, now)
+                free -= self._quote(m, books.get(m.key), m.symbol in selected, now, free)
 
         await self._snapshot(now)
         return events
+
+    def _start_cooldown(self, m: Market, reason: str, ts: datetime) -> None:
+        minutes = self.s.mm.reentry_cooldown_minutes
+        if minutes > 0:
+            m.cooldown_until, m.cooldown_reason = ts + timedelta(minutes=minutes), reason
+
+    @staticmethod
+    def _cooling(m: Market, now: datetime) -> bool:
+        return m.cooldown_until is not None and now < m.cooldown_until
 
     def break_even(self, m: Market, step: Decimal) -> Decimal:
         """Lowest ask whose proceeds after the maker fee cover the coin's cost and its buy fees,
@@ -415,12 +436,14 @@ class MarketMaker:
         p = (m.inv_cost + m.inv_fees) / (m.inv_qty * (1 - self.s.maker_fee(m.exchange)))
         return (p / step).to_integral_value(ROUND_CEILING) * step
 
-    def _quote(self, m: Market, q: Quote | None, selected: bool, now: datetime) -> None:
+    def _quote(self, m: Market, q: Quote | None, selected: bool, now: datetime, free: Decimal) -> Decimal:
+        """Place this tick's quotes on one market. `free`: Toman of its exchange not yet reserved
+        by other bids this tick. Returns the Toman this market's bid reserves (0 without a bid)."""
         mm = self.s.mm
         e = self.evaluate(m, q)
         if q is None:
-            m.status = "selling: no fresh book" if m.inv_qty > 0 else e.reason
-            return
+            m.status = "holding: no fresh book" if m.inv_qty > 0 else e.reason
+            return ZERO
         if not m.synced:   # no trades call this tick: a quote's fills couldn't be told apart
             if m.trades_error:
                 m.status = f"trades call failed: {m.trades_error}"
@@ -428,22 +451,27 @@ class MarketMaker:
                 m.status = "holding: no trades call this tick (request budget)"
             else:
                 m.status = e.reason if not e.eligible else "eligible, not in the top markets"
-            return
+            return ZERO
         notes = []
+        reserved = ZERO
         pull_bid = e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
         pull_ask = e.imbalance is not None and e.imbalance >= mm.imbalance_pull
         # bid
-        if selected and e.eligible:
+        if e.eligible and self._cooling(m, now):
+            notes.append(f"no bid until {m.cooldown_until:%H:%M:%S} UTC (cooldown after {m.cooldown_reason})")
+        elif selected and e.eligible:
             room = mm.max_inventory_tmn - m.inv_cost
             spend = min(mm.order_size_tmn, room)
+            cost = spend * (1 + self.s.maker_fee(m.exchange))
             if pull_bid:
                 notes.append("bid pulled: sellers heavy")
             elif spend < mm.order_size_tmn / 2:
                 notes.append("inventory full")
-            elif self.cash.get(m.exchange, ZERO) < spend * (1 + self.s.maker_fee(m.exchange)):
+            elif free < cost:
                 notes.append("no free Toman")
             else:
                 m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
+                reserved = cost
         # ask: sell what we hold, one step inside the best ask (join it when there's no room), but
         # never below break-even: a resting quote doesn't lock in a loss. Losing exits are left to
         # the timeout and the stop loss (at market, taker fee).
@@ -472,6 +500,7 @@ class MarketMaker:
             m.status = e.reason
         if notes and (m.bid or m.ask):
             m.status += " (" + "; ".join(notes) + ")"
+        return reserved
 
     # ------------------------------------------------------------------ totals and views
     def inventory_value(self) -> Decimal:

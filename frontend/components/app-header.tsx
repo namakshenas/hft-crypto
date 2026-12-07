@@ -9,12 +9,13 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLive, useNow } from "@/components/live-provider";
 import { ago } from "@/lib/format";
 
+/** `short`: the label on phones, so all five tabs fit one row. */
 const NAV = [
-  { href: "/", label: "Live prices" },
-  { href: "/markets", label: "Markets" },
-  { href: "/portfolio", label: "Paper portfolio" },
-  { href: "/health", label: "Health" },
-  { href: "/settings", label: "Settings" },
+  { href: "/", label: "Live prices", short: "Prices" },
+  { href: "/markets", label: "Markets", short: "Markets" },
+  { href: "/portfolio", label: "Paper portfolio", short: "Portfolio" },
+  { href: "/health", label: "Health", short: "Health" },
+  { href: "/settings", label: "Settings", short: "Settings" },
 ];
 
 async function logout() {
@@ -35,15 +36,22 @@ export function AppHeader() {
     <header className="sticky top-0 z-20 border-b bg-background/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
         <Link href="/" className="font-semibold tracking-tight">Market Maker · paper</Link>
-        <Tabs value={current}>
-          <TabsList>
-            {NAV.map((n) => (
-              <TabsTrigger key={n.href} value={n.href} asChild>
-                <Link href={n.href}>{n.label}</Link>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        {/* Phones: the tabs take a full row of their own below the title (order-last), and scroll
+            sideways if a screen is too narrow even for the short labels. */}
+        <div className="order-last -mx-4 w-[calc(100%+2rem)] overflow-x-auto px-4 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
+          <Tabs value={current}>
+            <TabsList>
+              {NAV.map((n) => (
+                <TabsTrigger key={n.href} value={n.href} asChild>
+                  <Link href={n.href}>
+                    <span className="sm:hidden">{n.short}</span>
+                    <span className="hidden sm:inline">{n.label}</span>
+                  </Link>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        </div>
         <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
           <span className="hidden font-mono tabular-nums sm:inline">tick {ago(lastTick, now)}</span>
           {conn === "live" ? (

@@ -53,6 +53,9 @@ mm:
   # unrealized loss reaches stop_loss_pct of the inventory's cost.
   inventory_max_hold_minutes: 30
   stop_loss_pct: 2.0
+  # After a forced exit (timeout or stop loss) that market gets no new bid for this long, so a
+  # falling market isn't bought straight back. 0 = off.
+  reentry_cooldown_minutes: 10
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20

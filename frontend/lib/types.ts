@@ -30,6 +30,7 @@ export interface Meta {
     max_quoted_markets: number;
     inventory_max_hold_minutes: number;
     stop_loss_pct: Dec;
+    reentry_cooldown_minutes: number;
     depth_levels: number;
   };
 }

@@ -48,7 +48,8 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 - Per exchange: `request_interval_seconds` (spacing), `max_requests_per_minute` (overall cap, rolling 60 s), `trade_requests_per_minute` (recent-trades calls; Nobitex allows 60/min on trades, we use 36). Per tick the trades budget is `rpm × fetch_interval / 60`, also capped by what is left of the overall cap.
 - Bitpin has no all-tickers call: books are fetched per coin, stalest first, within its budget; markets that are quoted or hold coin go first, and `reserve` requests are left for their trades calls.
 - HTTP 429: honour `Retry-After` (or Nobitex's JSON `backOff`). Retry once only if the wait is ≤ 3 s; otherwise raise `RateLimited` and send **nothing** to that exchange until the back-off has passed.
-- Trades calls per tick, per exchange, most needed first: markets with quotes out or coin held, then the best new candidates (up to the free quoting slots), then **one** market whose activity is unknown or oldest (so every market gets measured in turn). Only markets whose book gap is already wide enough are measured, so an exchange whose books are all too narrow (often Bitpin) makes no trades calls at all.
+- Trades calls per tick, per exchange, most needed first: markets with quotes out or coin held, then the best new candidates (up to the free quoting slots), then **one** market whose activity is unknown or oldest (so every market gets measured in turn). Only markets whose book gap is already wide enough are measured, so an exchange whose books are all too narrow (often Bitpin) makes no trades calls at all. Markets in their re-entry cooldown are neither candidates nor scanned.
+- Budgets are counted over a rolling 55 s (a minute minus half a tick, so the tick a minute ago has left it), capped per tick at `rpm × interval / 60`. Worst case 7 ticks fall in one wall-clock minute = 7/6 of the setting: Nobitex trades 42 of 60 allowed, Bitpin 56 of ~60. Keep each setting at most ~85% of the exchange's limit.
 
 ## Market making (`mm.py`)
 Spot, paper, per market. Evaluate every tick (10 s). All numbers are defaults in `config.yaml` (`mm:` section).
@@ -61,20 +62,29 @@ Spot, paper, per market. Evaluate every tick (10 s). All numbers are defaults in
 3. Its own gap `spread_pct ≤ max_spread_pct` (default **3%**; wider = dead market).
 4. Its activity ≥ `min_trades_per_minute` (default **0.5**), measured from its own recent trades over `activity_window_minutes` (default **10**; when the list has ≥ 20 trades and doesn't reach back that far, over the span it covers).
 
-**Ranking:** `score = (captured_pct − 2 × maker%) × trades per minute`. Per exchange, the best `max_quoted_markets` get a bid (`exchanges.<name>.max_quoted_markets`: Nobitex, Wallex, Tabdeal **4**, Bitpin **2**; else the `mm.max_quoted_markets` default **3**). Each quoted market needs a trades call every tick, so this is capped by the trades budget. Any market holding coin gets an ask to sell it (at our ask, or the best ask when there's no room inside), **never below break-even**: `(cost + buy fees) / (qty × (1 − maker fee))`, rounded up to the step. A resting quote never locks in a loss; losing exits are left to the timeout and stop loss.
+**Ranking:** `score = (captured_pct − 2 × maker%) × trades per minute`. Per exchange, the best `max_quoted_markets` **among the markets that can quote this tick** (trades fetched, not in cooldown) get a bid, so a market that missed its trades call doesn't hold a slot empty (`exchanges.<name>.max_quoted_markets`: Nobitex, Wallex, Tabdeal **4**, Bitpin **2**; else the `mm.max_quoted_markets` default **3**). Each quoted market needs a trades call every tick, so this is capped by the trades budget. Any market holding coin gets an ask to sell it (at our ask, or the best ask when there's no room inside), **never below break-even**: `(cost + buy fees) / (qty × (1 − maker fee))`, rounded up to the step. A resting quote never locks in a loss; losing exits are left to the timeout and stop loss.
 
 **Pull on imbalance:** `imbalance = (bid qty − ask qty) / (bid qty + ask qty)` over the top `imbalance_levels` (default **5**). ≤ −`imbalance_pull` (default **0.6**, sellers heavy) → no bid; ≥ +`imbalance_pull` (buyers heavy) → no ask.
 
-**Size and limits:** bid = `order_size_tmn` (default **5,000,000**) Toman of coin, capped by `max_inventory_tmn` (default **15,000,000**) held per market (no bid when less than half an order fits) and by the exchange's free Toman. Ask = everything held (or one order size when holding more than 1.5 orders). Spot only: start with Toman, sell only coin bought.
+**Size and limits:** bid = `order_size_tmn` (default **5,000,000**) Toman of coin, capped by `max_inventory_tmn` (default **15,000,000**) held per market (no bid when less than half an order fits) and by the exchange's free Toman. Every bid placed **reserves** its Toman (plus maker fee) from the exchange's cash for that tick, so bids filling together can never overdraw it. Ask = everything held (or one order size when holding more than 1.5 orders). Spot only: start with Toman, sell only coin bought.
 
 **Fills (each tick, before re-quoting):**
 - A quote is placed only on a market whose trades were fetched this tick (`synced`); the next fetch then tells which trades came after it. The first fetch of a market is only a baseline (never fills).
 - A resting bid at P fills from **new** trades (keys not seen before) at price ≤ P, up to their total quantity; it fills in full if the book now shows an ask ≤ P (traded through). Asks mirror this (≥ P, or a bid ≥ P), never more than held.
 - Maker fee at the quote's own price. Then every quote is cancelled and placed again from the current book.
 
-**Inventory risk:** held ≥ `inventory_max_hold_minutes` (default **30**) → `timeout`; unrealized ≤ −`stop_loss_pct` (default **2%**) of its cost → `stop_loss`. Either sells all at market: walking the bids, **taker** fee. No decision on a stale book.
+**Inventory risk:** held ≥ `inventory_max_hold_minutes` (default **30**, counted from when the market went from nothing to holding) → `timeout`; unrealized ≤ −`stop_loss_pct` (default **2%**) of its cost → `stop_loss`. Unrealized counts the buy fee and the exit's taker fee (~0.45%), so the 2% stop fires after a price drop of ~1.5%. Either sells all at market: walking the bids, **taker** fee. No decision on a stale book.
+
+**Re-entry cooldown:** after a forced exit (timeout or stop loss) that market gets no new bid for `reentry_cooldown_minutes` (default **10**; 0 = off), so a falling market isn't bought straight back. Rebuilt from the stored fills at startup.
 
 Record each fill in `mm_fills` with its `liquidity` (maker / taker) and `reason` (`quote`, `timeout`, `stop_loss`).
+
+**Limits of the paper model** (results are an estimate, not a promise):
+- Trades printed between our trades call and the moment the quote is placed (≤ ~1–2 s of the 10 s) can fill it: a slightly optimistic bias. Exchange clocks are too far off ours to filter by timestamp.
+- No queue: we assume nobody else sits at our price; someone else who stepped in first would be filled before us.
+- Our quotes don't change the market (the real seller might have stopped at our size).
+- A market exit beyond the known book levels is priced at the deepest level seen (optimistic for very thin books).
+- Coin left in a market whose coin or exchange was removed from `.env` is restored but never quoted or sold until it is added back.
 
 **Risk:** adverse selection. The easiest fills come when the price moves through our quote; a falling market fills the bid and leaves us holding coin. Profit needs both sides to fill before the price moves, and the gap must pay 2 maker fees. Fees are the biggest lever.
 
@@ -87,7 +97,7 @@ Recalculate on every tick and push over SSE (a snapshot, plus a `fill` event per
 - Sell: `realized = notional − cost share − sell fee − buy-fee share`; cash += notional − fee.
 - **Unrealized** per market = mark value − cost − buy fees, where mark value = average price walking the bids for the qty held × qty × (1 − taker fee).
 - **Equity** = cash + mark values (at cost when never marked). Also show realized, unrealized, fees, coin held at cost and at mark, fills per day, maker share, win rate of sells, per-exchange balances.
-- If a market's book is stale, keep its last mark and mark it "stale" in the UI.
+- If a market's book is stale, keep its last mark price and mark it "stale" in the UI; a fill in the meantime revalues the quantity now held at that price.
 - State (cash, inventory, totals) is rebuilt at startup by replaying `mm_fills` in order. Quotes are not persisted: after a restart each market starts with a baseline trades fetch.
 - Fee check at startup: log each exchange's round-trip maker fee and the gap needed.
 
@@ -108,14 +118,14 @@ Exchange and coin **lists** live in `.env` (see above). Here:
 ## Frontend (minimal)
 All pages sit behind the login (see Login below). Pages built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner):
 1. **Live prices** → **Order books**: coin × local exchange grid (a `GridTable` with every line, see Table lines; sticky Coin column): per exchange best bid / ask, the book's own gap (green when it is at least the gap needed there) and its imbalance.
-2. **Markets**, top to bottom: stats (quoting now, eligible, markets whose gap pays the fees, fills), a live **Gap versus fees** bar chart (captured gap ÷ gap needed per market, best first; past the 100% line the gap pays 2 maker fees + edge; dark green = quoting now; plain HTML bars, no library), **Quoting now** (best bid/ask, our bid/ask with size, captured gap, imbalance, trades/min, coin held, fills, realized, status), then **All markets** per exchange, best first (book gap, captured / needed, imbalance, trades/min, when measured, eligible, status).
+2. **Markets**, top to bottom: stats (quoting now, eligible, markets whose gap pays the fees, fills), a live **Gap versus fees** bar chart (captured gap ÷ gap needed per market, best first; each bar is a row of small separate 10 px squares with sharp corners (not rounded) that fills the width it gets: the track always spans 0–150%, a wider screen gets more (finer) squares, never bigger ones, spread evenly to end flush; a line two thirds along = 100%, where the gap pays 2 maker fees + edge; dark green = quoting now, light green = pays, grey = short of it; percent rounded down; plain HTML, no library), **Quoting now** (best bid/ask, our bid/ask with size, captured gap, imbalance, trades/min, coin held, fills, realized, status), then **All markets** per exchange, best first (book gap, captured / needed, imbalance, trades/min, when measured, eligible, status).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees (maker share), coin held at cost and at mark, Toman, winning sells, fills per day; a **Coin held** table (qty, avg cost → mark, cost, unrealized in Toman and %, our ask, held time, status), **Balances per exchange** (allocation, Toman, coin held, equity, realized, fees, fills), and **Fills**, newest first (time, market, side, price, qty, Toman, fee, maker/taker and reason, realized, holding after). A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all fills and equity snapshots and starts again from the starting capital (market data is kept).
 4. **Health**: last tick, tick duration, ticks and errors since start, live SSE clients; per exchange: status, last update, latency, books fetched, trades calls in the last minute / budget, errors (order book + recent trades), errors in a row, last error (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick).
 5. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, gap needed, markets quoted, trades calls / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfolio`, `/api/status`, `/api/paper/reset`, `/api/stream` (SSE).
 
-No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
+No charting library unless explicitly asked (the bar chart is plain HTML/CSS squares).
 
 ### Login
 - A simple login page (`/login`) with username + password. One user, defined in `.env`:
@@ -134,6 +144,13 @@ No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
 - Grid tables (a coin × exchange matrix such as Live prices → Order books, or any table with grouped columns) show **every line**: the outer frame including the **top line**, a line under every header and body row, and a vertical line between column groups (each exchange) and after the sticky first column.
 - Build them with `GridTable` (`components/common.tsx`): separate borders (`border-separate border-spacing-0`), each cell draws its own bottom / left line, the wrapper draws the frame. Never a plain collapsed `<Table>` for these: there the sticky column loses its lines and row lines go missing.
 - Keep this when a page is rewritten; check the lines in the browser after changing such a table.
+
+### Phone view
+- Every page works at **320 px** wide and up with no sideways page scroll (check 320, 375 and tablet ~768 after layout changes).
+- Header on phones: title with "live" and Log out on the first row, the five tabs on their own full-width row with short labels (Prices, Markets, Portfolio, Health, Settings); the tab row scrolls sideways if a screen is narrower still. From `sm` (640 px) up: full labels, one row.
+- Wide tables (Order books, Quoting now, All markets, Health, the Settings exchange table) scroll sideways **inside their card**; the Order books Coin column stays pinned.
+- Settings rules on phones are stacked items (name and value, then the config key, then what it does) instead of a three-column table.
+- Gap versus fees on phones: name, % and status on one line, the squares across the full width below.
 
 ### Fonts
 - **Geist Sans** for all text and **Geist Mono** for prices, spreads and PnL. Load both with the `geist` package (`geist/font/sans`, `geist/font/mono`) and wire them into Tailwind as `font-sans` and `font-mono`.

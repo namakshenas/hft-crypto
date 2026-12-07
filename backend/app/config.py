@@ -63,6 +63,7 @@ class MMConfig:
     inventory_max_hold_minutes: int     # then sell at market (taker)
     stop_loss_pct: Decimal              # unrealized loss, % of inventory cost: sell at market
     depth_levels: int                   # book levels kept from each fetch
+    reentry_cooldown_minutes: int = 10  # no new bid on a market this long after a forced exit
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         inventory_max_hold_minutes=int(m.get("inventory_max_hold_minutes", 30)),
         stop_loss_pct=D(m.get("stop_loss_pct", "2")),
         depth_levels=int(m.get("depth_levels", 20)),
+        reentry_cooldown_minutes=int(m.get("reentry_cooldown_minutes", 10)),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

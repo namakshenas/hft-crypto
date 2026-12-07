@@ -9,29 +9,47 @@ import type { Meta } from "@/lib/types";
 /** One setting: its value, the key it comes from and what it does. */
 type Row = { label: string; value: React.ReactNode; key?: string; help: React.ReactNode };
 
+/** Tablet and up: a table. Phones: one stacked item per setting (name and value, then its key and
+ *  what it does), since three columns of long text don't fit a phone. */
 function SettingsTable({ rows }: { rows: Row[] }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className="w-56">Setting</TableHead>
-          <TableHead className="w-44 text-right">Value</TableHead>
-          <TableHead>What it does</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
+    <>
+      <div className="hidden sm:block">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-56">Setting</TableHead>
+              <TableHead className="w-44 text-right">Value</TableHead>
+              <TableHead>What it does</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.label} className="align-top">
+                <TableCell>
+                  <div className="font-medium">{r.label}</div>
+                  {r.key ? <div className="font-mono text-[11px] text-muted-foreground">{r.key}</div> : null}
+                </TableCell>
+                <TableCell className="num font-semibold">{r.value}</TableCell>
+                <TableCell className="whitespace-normal text-sm text-muted-foreground">{r.help}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <div className="divide-y sm:hidden">
         {rows.map((r) => (
-          <TableRow key={r.label} className="align-top">
-            <TableCell>
+          <div key={r.label} className="space-y-1 py-3 first:pt-0 last:pb-0">
+            <div className="flex items-baseline justify-between gap-3">
               <div className="font-medium">{r.label}</div>
-              {r.key ? <div className="font-mono text-[11px] text-muted-foreground">{r.key}</div> : null}
-            </TableCell>
-            <TableCell className="num font-semibold">{r.value}</TableCell>
-            <TableCell className="whitespace-normal text-sm text-muted-foreground">{r.help}</TableCell>
-          </TableRow>
+              <div className="num shrink-0 text-right font-semibold">{r.value}</div>
+            </div>
+            {r.key ? <div className="font-mono text-[11px] text-muted-foreground">{r.key}</div> : null}
+            <div className="text-sm text-muted-foreground">{r.help}</div>
+          </div>
         ))}
-      </TableBody>
-    </Table>
+      </div>
+    </>
   );
 }
 
@@ -71,11 +89,13 @@ function sections(m: Meta) {
 
   const risk: Row[] = [
     { label: "Coin per market", key: "mm.max_inventory_tmn", value: toman(mm.max_inventory_tmn),
-      help: "At most this much coin (at cost) per market. Above half an order below it, no new bid." },
+      help: "At most this much coin (at cost) per market. Once less than half an order fits under it, there is no new bid." },
     { label: "Max holding time", key: "mm.inventory_max_hold_minutes", value: `${mm.inventory_max_hold_minutes} min`,
       help: "Coin held this long (since the market went from nothing to holding) is sold at market: walking the bids, taker fee." },
     { label: "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
-      help: "When selling the coin held at market now would lose this share of its cost (after fees), it is sold at market." },
+      help: "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%." },
+    { label: "Re-entry cooldown", key: "mm.reentry_cooldown_minutes", value: mm.reentry_cooldown_minutes ? `${mm.reentry_cooldown_minutes} min` : "off",
+      help: "After a forced exit (max holding time or stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
   ];
 
   const capital: Row[] = [

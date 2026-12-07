@@ -185,6 +185,7 @@ async def meta():
             "max_quoted_markets": s.mm.max_quoted_markets,
             "inventory_max_hold_minutes": s.mm.inventory_max_hold_minutes,
             "stop_loss_pct": s.mm.stop_loss_pct, "depth_levels": s.mm.depth_levels,
+            "reentry_cooldown_minutes": s.mm.reentry_cooldown_minutes,
         },
     })
 

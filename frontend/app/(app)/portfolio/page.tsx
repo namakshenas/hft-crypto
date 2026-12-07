@@ -170,7 +170,7 @@ export default function PortfolioPage() {
         <span className="max-w-3xl text-xs text-muted-foreground">
           Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
           {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held is sold at market after {mm.inventory_max_hold_minutes} min or at a{" "}
-          {num(mm.stop_loss_pct, 1)}% loss.
+          {num(mm.stop_loss_pct, 1)}% loss{mm.reentry_cooldown_minutes ? <>, then that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
         </span>
         <ResetButton />
       </PageTitle>

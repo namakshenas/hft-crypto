@@ -250,3 +250,79 @@ async def test_ask_never_rests_below_break_even(settings):
     ev = await e.on_tick({KEY: book(bid=99500, ask=99950, t=t3)},
                          {KEY: history(T0) + [tr("s1", 99900, 100, t1), tr("b1", 100302, 100, t3)]}, t3)
     assert [x["side"] for x in ev] == ["sell"] and ev[0]["realized_tmn"] >= 0
+
+
+# ---------------------------------------------------------------- review fixes
+
+def three_markets(t, ns=(12, 10, 8)):
+    """BTC, ETH, GRAM on one exchange, all eligible; more trades = better score (BTC best)."""
+    coins = ("BTC", "ETH", "GRAM")
+    books = {(EX, c): book(t=t, coin=c) for c in coins}
+    trades = {(EX, c): history(t, n, coin=c) for c, n in zip(coins, ns)}
+    return books, trades
+
+
+async def test_bids_filling_together_never_overdraw_the_exchange(settings):
+    e = engine(settings)                                   # nobitex quotes 2 markets in the test config
+    e.cash[EX] = D("7000000")                              # enough for one 5M bid, not two
+    books, trades = three_markets(T0)
+    await e.on_tick(books, trades, T0)
+    bids = [c for c in ("BTC", "ETH", "GRAM") if e.markets[(EX, c)].bid]
+    assert bids == ["BTC"] and e.markets[(EX, "ETH")].status == "no free Toman"
+    # both would have filled in the same tick: the cash can't go below zero
+    t1 = T0 + timedelta(seconds=10)
+    books1, _ = three_markets(t1)
+    sells = {k: v + [tr(f"s-{k[1]}", 99000, 1000, t1, coin=k[1])] for k, v in trades.items()}
+    await e.on_tick(books1, sells, t1)
+    assert e.cash[EX] >= 0
+
+
+async def test_quoting_slots_skip_markets_without_a_trades_call(settings):
+    e = engine(settings)
+    books, trades = three_markets(T0)
+    await e.on_tick(books, trades, T0)
+    assert {c for c in ("BTC", "ETH", "GRAM") if e.markets[(EX, c)].bid} == {"BTC", "ETH"}
+    # BTC (the best) misses its trades call: its slot goes to GRAM instead of staying empty
+    t1 = T0 + timedelta(seconds=10)
+    books1, _ = three_markets(t1)
+    await e.on_tick(books1, {k: v for k, v in trades.items() if k[1] != "BTC"}, t1)
+    assert {c for c in ("BTC", "ETH", "GRAM") if e.markets[(EX, c)].bid} == {"ETH", "GRAM"}
+
+
+async def test_fill_without_a_fresh_book_revalues_the_coin_held(settings):
+    e = engine(settings)
+    await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 10, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)       # bought 10, marked; bid placed again
+    m = e.markets[KEY]
+    t2 = T0 + timedelta(seconds=20)
+    await e.on_tick({}, {KEY: hist + [tr("s2", 99900, 10, t2)]}, t2)   # book stale, bought 10 more
+    assert m.inv_qty == 20 and m.stale
+    assert m.mark_value == m.mark_price * m.inv_qty * (1 - D("0.0025"))
+    assert e.totals(t2)["equity"] == e.cash[EX] + sum(e.cash[x] for x in e.cash if x != EX) + m.mark_value
+
+
+async def test_no_bid_right_after_a_stop_loss_until_the_cooldown_ends(settings):
+    store = MemoryStore()
+    e = MarketMaker(settings, store, settings.local_exchanges)
+    await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    t2 = T0 + timedelta(seconds=20)
+    ev = await e.on_tick({KEY: book(bid=97500, ask=98000, t=t2)}, {KEY: hist}, t2)
+    assert ev[-1]["reason"] == "stop_loss"
+    # the market is still wide and active, but it gets no bid for 10 minutes
+    t3 = T0 + timedelta(minutes=5)
+    await e.on_tick({KEY: book(t=t3)}, {KEY: hist}, t3)
+    m = e.markets[KEY]
+    assert m.bid is None and "cooldown after stop_loss" in m.status
+    assert e.trade_requests({KEY: book(t=t3)}, t3)[EX] == []   # and no trades call as a candidate
+    # the cooldown survives a restart (rebuilt from the stored fills)
+    again = MarketMaker(settings, store, settings.local_exchanges)
+    await again.restore()
+    assert again.markets[KEY].cooldown_until == m.cooldown_until
+    t4 = T0 + timedelta(minutes=10, seconds=30)
+    await e.on_tick({KEY: book(t=t4)}, {KEY: history(t4)}, t4)
+    assert m.bid is not None

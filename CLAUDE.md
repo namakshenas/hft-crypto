@@ -67,7 +67,7 @@ Measured on stored data (Dec 2026): Tabdeal and Bitpin follow within ~10–20 s,
 - Strategy: **follower, one exchange per position.** Leader up + local lagging below → long there; leader down + local lagging above → short there. **10x** leverage (config). Never a second leg, never a hedge.
 - Capital: `capital_per_exchange_tmn` (default **100M Toman**) on each local exchange, so the total follows `LOCAL_EXCHANGES` (setting it to 0 falls back to `starting_capital_tmn` + `capital_split`). A position uses the capital of its own exchange.
 - Apply **open and close fees of that local exchange** (2 fills per trade).
-- Track per position: exchange, side, entry/exit price, qty, notional, margin, fees, PnL in Toman, estimated liquidation price, plus the leader move, lag and expected net at entry.
+- Track per position: exchange, side, entry/exit price, qty, notional, margin, fees, PnL in Toman, estimated liquidation price, plus the leader move, the leader's price, lag and expected net at entry.
 - If the estimated liquidation price is hit, close the position as liquidated (it loses its whole margin).
 
 ### Strategy (when to open and close)
@@ -75,7 +75,7 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 
 **Open** a position only when ALL are true:
 1. The baseline is warm (≥ `baseline_min_samples`, default **30** ticks) and the international price is fresh.
-2. The leader moved ≥ `lead_min_move_pct` (default **0.2%**) within `lead_lookback_seconds` (default **60**), in the direction this exchange has to catch up.
+2. The leader moved ≥ `lead_min_move_pct` (default **0.4%**; 0.2% moves mostly timed out at a loss) within `lead_lookback_seconds` (default **60**), in the direction this exchange has to catch up.
 3. `expected_net_pct` ≥ `entry_min_net_pct` (default **0.1%**), after open + close fees.
 
    These defaults are loosened for more trades in paper testing; the measured break-even leader move is ~0.7–1%, so expect many small losses.
@@ -89,10 +89,11 @@ Evaluate on every price tick (every 10 s). All numbers are defaults in `config.y
 **Close** at the first of:
 - **Take profit:** the exchange has caught up (lag back to ≥ 0 for a long, ≤ 0 for a short) AND PnL after all fees (open fee already paid + estimated close fee) > 0.
 - **Stop loss:** unrealized loss ≥ `stop_loss_pct_of_margin` (default **20%**, i.e. a 2% adverse move at 10x).
-- **Max holding time:** `max_hold_minutes` (default **5**: the exchanges that follow do so within ~1–3 min).
+- **Leader reversal:** the leader (median international mid, USDT) has given back `leader_reversal_exit_pct` (default **50**) % of the move that opened the position, measured from its price at entry (`entry_leader_price`): a long opened on a +0.6% leader move closes once the leader is 0.3% below its entry price (a short mirrors it). 0 = off. No decision without a fresh international price, and none for positions stored before this column existed.
+- **Max holding time:** `max_hold_minutes` per local exchange (`exchanges.<name>.max_hold_minutes`: Bitpin and Tabdeal **1**, Nobitex **3**, they follow within ~10–20 s / ~1–3 min), else the `strategy.max_hold_minutes` default (**5**, e.g. Wallex).
 - **Liquidation:** the estimated liquidation price is hit.
 
-Record the close reason (`take_profit`, `stop_loss`, `timeout`, `liquidated`) on each position.
+Record the close reason (`take_profit`, `stop_loss`, `leader_reversal`, `timeout`, `liquidated`) on each position.
 
 The premium baselines (and leader history) are rebuilt from stored quotes (locals + internationals) at startup, so a restart doesn't wait for `baseline_min_samples` new ticks.
 
@@ -118,12 +119,13 @@ Exchange and coin **lists** live in `.env` (see above). Per-exchange details, ke
 - per-exchange fees: `maker`, `taker` (placeholder values, **verify on each exchange before relying on them**)
 - whether each local exchange supports leverage/shorting per coin
 - symbol mapping per exchange (e.g. `GRAM: TON`)
+- optional `max_hold_minutes` per local exchange (its own timeout)
 
 ## Database (TimescaleDB)
 - `quotes` (hypertable): `ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty, exchange_ts`
   - USDT/TMN rates of local exchanges are stored here too (`symbol = 'USDT'`).
 - `signals` (hypertable, 30-day retention): `ts, symbol, exchange, side, price, fair, deviation_pct, lead_move_pct, expected_net_pct` (flagged signals only)
-- `positions`: `id, symbol, exchange, side, leverage, margin_tmn, notional_tmn, qty, entry_price, entry_fair, entry_deviation_pct, entry_lead_move_pct, entry_expected_net_pct, open_fee, liq_price, exit_price, exit_deviation_pct, close_fee, fees_tmn, pnl_tmn, status, close_reason, opened_at, closed_at`
+- `positions`: `id, symbol, exchange, side, leverage, margin_tmn, notional_tmn, qty, entry_price, entry_fair, entry_deviation_pct, entry_lead_move_pct, entry_expected_net_pct, open_fee, liq_price, exit_price, exit_deviation_pct, close_fee, fees_tmn, pnl_tmn, status, close_reason, opened_at, closed_at, entry_leader_price`
 - Legacy, no longer written: `opportunities` (old local-pair spreads) and `positions_hedged` (the old two-leg positions table, renamed once by `schema.sql`; its rows are kept).
 - `equity_snapshots` (hypertable): `ts, equity_tmn, realized_tmn, unrealized_tmn, fees_tmn, used_margin_tmn`, written every tick.
 - Synthetic prices are computed in a SQL view or in code. Don't store them.
@@ -135,7 +137,7 @@ All pages sit behind the login (see Login below). Pages built with shadcn compon
 2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross at the fill price ÷ (round-trip fee + `entry_min_net_pct`), 0 when the book can't fill the trade size; a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
 4. **Health**: last update time and error count per exchange (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick), plus each local exchange's USDT rate tag (live / halted · held / no rate). The Live prices page shows the same tag on its USDT cards.
-5. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as entry rules, exit rules, risk limits, capital and trade size, order book, markets, plus a per-exchange table (capital, fees, round trip, gross needed, margin support, symbol names, request budget), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
+5. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as entry rules, exit rules, risk limits, capital and trade size, order book, markets, plus a per-exchange table (capital, fees, round trip, gross needed, margin support, symbol names, max hold, request budget), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
 

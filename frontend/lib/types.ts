@@ -20,6 +20,8 @@ export interface Meta {
     margin_short: "*" | string[];
     symbol_map: Record<string, string>;
     max_requests_per_minute: number;
+    max_hold_minutes: number;       // timeout in effect on this exchange
+    own_max_hold: boolean;          // set for this exchange (else the strategy default)
   }>;
   paper: {
     starting_capital_tmn: Dec;
@@ -43,6 +45,7 @@ export interface Meta {
     baseline_min_samples: number;
     depth_levels: number;
     enforce_margin_support: boolean;
+    leader_reversal_exit_pct: Dec;  // 0 = off
   };
 }
 
@@ -111,6 +114,7 @@ export interface Position {
   entry_deviation_pct: Dec | null;
   entry_lead_move_pct: Dec | null;
   entry_expected_net_pct: Dec;
+  entry_leader_price?: Dec | null;
   open_fee: Dec;
   liq_price: Dec;
   opened_at: string;
@@ -126,7 +130,7 @@ export interface Position {
   close_fee?: Dec | null;
   fees_tmn?: Dec | null;
   pnl_tmn?: Dec | null;
-  close_reason?: "take_profit" | "stop_loss" | "timeout" | "liquidated" | null;
+  close_reason?: "take_profit" | "stop_loss" | "leader_reversal" | "timeout" | "liquidated" | null;
   closed_at?: string | null;
 }
 

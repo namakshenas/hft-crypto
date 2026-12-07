@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 const REASON_STYLE: Record<string, string> = {
   take_profit: "border-emerald-300 bg-emerald-50 text-emerald-700",
   stop_loss: "border-red-300 bg-red-50 text-red-700",
+  leader_reversal: "border-amber-300 bg-amber-50 text-amber-800",
   timeout: "border-slate-300 bg-slate-50 text-slate-700",
   liquidated: "border-red-500 bg-red-600 text-white",
 };
@@ -128,7 +129,7 @@ function ClosedTable({ rows }: { rows: Position[] }) {
               <TableCell className="font-mono text-xs tabular-nums">{dateTime(p.opened_at)}</TableCell>
               <TableCell className="num">{duration(held)}</TableCell>
               <TableCell>
-                <Badge variant="outline" className={REASON_STYLE[p.close_reason ?? ""]}>{(p.close_reason ?? "").replace("_", " ")}</Badge>
+                <Badge variant="outline" className={REASON_STYLE[p.close_reason ?? ""]}>{(p.close_reason ?? "").replace(/_/g, " ")}</Badge>
               </TableCell>
               <TableCell className="num text-muted-foreground">{toman(p.fees_tmn)}</TableCell>
               <TableCell className="font-semibold"><PnlCell tmn={p.pnl_tmn} pctMargin={pctMargin?.toString()} /></TableCell>
@@ -193,6 +194,10 @@ export default function PortfolioPage() {
   if (!meta || !snapshot) return <Waiting what="portfolio" />;
   const { totals: t, exchanges, open, closed } = snapshot.portfolio;
   const st = meta.strategy;
+  const holds = meta.local_exchanges.map((ex) => meta.exchanges[ex]?.max_hold_minutes ?? st.max_hold_minutes);
+  const holdText = holds.length && Math.min(...holds) !== Math.max(...holds)
+    ? `${Math.min(...holds)}–${Math.max(...holds)} min by exchange`
+    : `${holds[0] ?? st.max_hold_minutes} min`;
   const ret = ((Number(t.equity) - Number(t.starting_capital)) / Number(t.starting_capital)) * 100;
 
   return (
@@ -201,7 +206,9 @@ export default function PortfolioPage() {
         <span className="text-xs text-muted-foreground">
           Paper money only. One exchange per position, {num(meta.paper.leverage, 0)}x, {toman(meta.paper.margin_per_trade_tmn)} TMN margin per trade.
           Open: leader ≥ {pct(st.lead_min_move_pct, 2, false)} in {st.lead_lookback_seconds} s, expected net ≥ {pct(st.entry_min_net_pct, 2, false)}, {st.entry_confirm_ticks} tick{st.entry_confirm_ticks === 1 ? "" : "s"}.
-          Close: caught up and in profit, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin, {st.max_hold_minutes} min max, or liquidation.
+          Close: caught up and in profit, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin,
+          {Number(st.leader_reversal_exit_pct) > 0 ? ` leader gives back ${num(st.leader_reversal_exit_pct, 0)}% of its move,` : ""}
+          {" "}max hold {holdText}, or liquidation.
         </span>
         <ResetButton />
       </PageTitle>

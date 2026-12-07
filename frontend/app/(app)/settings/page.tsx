@@ -130,8 +130,13 @@ function sections(m: Meta) {
       help: "Close once the exchange is back at its usual premium (lag ≥ 0 for a long, ≤ 0 for a short) and the PnL after all fees is positive." },
     { label: "Stop loss", key: "stop_loss_pct_of_margin", value: pct(st.stop_loss_pct_of_margin, 0, false),
       help: <>Close when the loss reaches this share of the margin: about a {pct(Number(st.stop_loss_pct_of_margin) / lev, 1, false)} move against the position at {lev}x.</> },
+    { label: "Leader reversal", key: "leader_reversal_exit_pct",
+      value: Number(st.leader_reversal_exit_pct) > 0 ? pct(st.leader_reversal_exit_pct, 0, false) : "off",
+      help: Number(st.leader_reversal_exit_pct) > 0
+        ? <>Close early once the leader has given back this share of the move that opened the position, measured from its price at entry: a long opened on a +{pct(Number(st.lead_min_move_pct) * 2, 1, false)} leader move closes when the leader is {pct(Number(st.lead_min_move_pct) * 2 * Number(st.leader_reversal_exit_pct) / 100, 1, false)} below its entry price. The move we bet on is fading.</>
+        : "Off: positions are held until take profit, stop loss or the max holding time." },
     { label: "Max holding time", key: "max_hold_minutes", value: `${st.max_hold_minutes} min`,
-      help: "Close anyway after this long (timeout): the exchanges that follow do so within about 1–3 minutes." },
+      help: "Close anyway after this long (timeout). This is the default; an exchange can set its own (Max hold in the exchange table below): the fast followers catch up within ~10–20 s, Nobitex within ~1–3 min." },
     { label: "Liquidation", value: `≈ ${pct(liqMove, 1, false)}`,
       help: "If the estimated liquidation price is hit, the position closes and loses its whole margin." },
   ];
@@ -194,6 +199,7 @@ export default function SettingsPage() {
               <TableHead>Leveraged long</TableHead>
               <TableHead>Short</TableHead>
               <TableHead>Symbol names</TableHead>
+              <TableHead className="text-right" title="exchanges.<name>.max_hold_minutes, else strategy.max_hold_minutes">Max hold</TableHead>
               <TableHead className="text-right">Requests / min</TableHead>
             </TableRow>
           </TableHeader>
@@ -215,6 +221,10 @@ export default function SettingsPage() {
                   <TableCell className="text-xs">{cfg ? coins(cfg.margin_short) : "—"}</TableCell>
                   <TableCell className="text-xs">
                     {map.length ? map.map(([c, n]) => <Badge key={c} variant="outline" className="mr-1">{c} → {n}</Badge>) : <span className="text-muted-foreground">same as coin</span>}
+                  </TableCell>
+                  <TableCell className="num">
+                    {cfg ? `${cfg.max_hold_minutes} min` : `${meta.strategy.max_hold_minutes} min`}
+                    {cfg && !cfg.own_max_hold && <span className="ml-1 text-muted-foreground">(default)</span>}
                   </TableCell>
                   <TableCell className="num">{cfg?.max_requests_per_minute ? cfg.max_requests_per_minute : "not capped"}</TableCell>
                 </TableRow>

@@ -41,7 +41,7 @@ function tradeToast(kind: string, p: Position) {
     });
   } else {
     const pnl = Number(p.pnl_tmn ?? 0);
-    const msg = `Closed #${p.id} (${(p.close_reason ?? "").replace("_", " ")}): ${pair}`;
+    const msg = `Closed #${p.id} (${(p.close_reason ?? "").replace(/_/g, " ")}): ${pair}`;
     const description = `PnL ${toman(p.pnl_tmn, { sign: true })} TMN`;
     if (pnl >= 0) toast.success(msg, { description });
     else toast.error(msg, { description });

@@ -21,7 +21,7 @@ SCHEMA_LOCK_ID = 7_400_131  # advisory lock so two workers never apply the schem
 POSITION_COLUMNS = [
     "symbol", "exchange", "side", "leverage", "margin_tmn", "notional_tmn", "qty", "entry_price",
     "entry_fair", "entry_deviation_pct", "entry_lead_move_pct", "entry_expected_net_pct",
-    "open_fee", "liq_price", "status", "opened_at",
+    "open_fee", "liq_price", "status", "opened_at", "entry_leader_price",
 ]
 CLOSE_COLUMNS = [
     "exit_price", "exit_deviation_pct", "close_fee", "fees_tmn", "pnl_tmn", "status", "close_reason", "closed_at",

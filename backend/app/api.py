@@ -175,6 +175,10 @@ async def meta():
             "margin_long": s.exchange(ex).margin_long, "margin_short": s.exchange(ex).margin_short,
             "symbol_map": s.exchange(ex).symbol_map,
             "max_requests_per_minute": s.exchange(ex).max_requests_per_minute,
+            # Timeout in effect on this exchange; own_max_hold = set under exchanges.<ex> (not the default).
+            "max_hold_minutes": (s.exchange(ex).max_hold_minutes
+                                 if s.exchange(ex).max_hold_minutes is not None else st.max_hold_minutes),
+            "own_max_hold": s.exchange(ex).max_hold_minutes is not None,
         } for ex in c.local_names},
         "paper": {
             "starting_capital_tmn": p.starting_capital_tmn, "capital_split": p.capital_split,
@@ -190,6 +194,7 @@ async def meta():
             "max_book_spread_pct": st.max_book_spread_pct, "one_position_per_coin": st.one_position_per_coin,
             "baseline_min_samples": st.baseline_min_samples, "depth_levels": st.depth_levels,
             "enforce_margin_support": st.enforce_margin_support,
+            "leader_reversal_exit_pct": st.leader_reversal_exit_pct,
         },
     })
 

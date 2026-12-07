@@ -59,6 +59,11 @@ def test_login_flow(client):
     assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
     assert meta["strategy"]["depth_levels"] == 20 and "maintenance_margin_rate" in meta["paper"]   # Settings page
+    st, exs = meta["strategy"], meta["exchanges"]
+    assert st["lead_min_move_pct"] == "0.4" and st["leader_reversal_exit_pct"] == "50"
+    assert (exs["bitpin"]["max_hold_minutes"], exs["bitpin"]["own_max_hold"]) == (1.0, True)
+    assert (exs["nobitex"]["max_hold_minutes"], exs["tabdeal"]["max_hold_minutes"]) == (3.0, 1.0)
+    assert (exs["wallex"]["max_hold_minutes"], exs["wallex"]["own_max_hold"]) == (5, False)   # strategy default
     assert client.get("/api/portfolio").json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401

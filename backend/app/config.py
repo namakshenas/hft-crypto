@@ -46,6 +46,7 @@ class ExchangeConfig:
     # Minimum seconds between request starts (per-market APIs with tight rate limits).
     request_interval_seconds: float = 0.0
     max_requests_per_minute: int = 0   # 0 = no budget (fetch every symbol every tick)
+    max_hold_minutes: float | None = None  # local exchanges: own timeout (None = strategy default)
 
     def supports(self, side: str, coin: str) -> bool:
         allowed = self.margin_long if side == "long" else self.margin_short
@@ -71,6 +72,7 @@ class StrategyConfig:
     enforce_margin_support: bool
     max_book_spread_pct: Decimal = Decimal("1")
     one_position_per_coin: bool = True  # False: a coin may be open on several exchanges at once
+    leader_reversal_exit_pct: Decimal = Decimal("0")  # close when the leader gives back this % of its entry move (0 = off)
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
             symbol_map={str(k).upper(): str(v).upper() for k, v in (ex.get("symbol_map") or {}).items()},
             request_interval_seconds=float(ex.get("request_interval_seconds", 0) or 0),
             max_requests_per_minute=int(ex.get("max_requests_per_minute", 0) or 0),
+            max_hold_minutes=float(ex["max_hold_minutes"]) if ex.get("max_hold_minutes") is not None else None,
         )
     for name in locals_:
         if name not in exchanges:
@@ -210,6 +213,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         enforce_margin_support=bool(s.get("enforce_margin_support", True)),
         max_book_spread_pct=D(s.get("max_book_spread_pct", "1")),
         one_position_per_coin=bool(s.get("one_position_per_coin", True)),
+        leader_reversal_exit_pct=D(s.get("leader_reversal_exit_pct", 0)),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

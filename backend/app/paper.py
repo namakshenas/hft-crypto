@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from .config import Settings
-from .opportunities import Opportunity, entry_fill, expected_gross_pct, target_exit_price
+from .opportunities import Opportunity, entry_fill, expected_gross_pct, leader_price, target_exit_price
 from .pricing import HUNDRED, MarketView, fill_for_qty
 
 log = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 
 SIDES = ("long", "short")
-CLOSE_REASONS = ("take_profit", "stop_loss", "timeout", "liquidated")
+CLOSE_REASONS = ("take_profit", "stop_loss", "leader_reversal", "timeout", "liquidated")
 
 
 # --------------------------------------------------------------------------- pure math
@@ -71,6 +71,7 @@ class Position:
     liq_price: Decimal
     opened_at: datetime
     id: int | None = None
+    entry_leader_price: Decimal | None = None   # median international mid (USDT) at entry
     status: str = "open"
     # live marks
     mark_price: Decimal | None = None
@@ -255,11 +256,31 @@ class PaperEngine:
             reason = "stop_loss"
         elif pos._mark.unrealized - pos.open_fee > 0 and self._caught_up(pos):   # profitable after ALL fees
             reason = "take_profit"
-        elif view.now - pos.opened_at >= timedelta(minutes=st.max_hold_minutes):
+        elif self._leader_reversed(pos, view):
+            reason = "leader_reversal"
+        elif view.now - pos.opened_at >= timedelta(minutes=self.max_hold_minutes(pos.exchange)):
             reason = "timeout"
         if reason:
             return await self._close(pos, reason, view.now)
         return None
+
+    def max_hold_minutes(self, exchange: str) -> float:
+        """Per-exchange `max_hold_minutes` (fast followers get less time), else the strategy default."""
+        own = self.s.exchange(exchange).max_hold_minutes
+        return own if own is not None else self.s.strategy.max_hold_minutes
+
+    def _leader_reversed(self, pos: Position, view: MarketView) -> bool:
+        """The leader gave back `leader_reversal_exit_pct` % of the move that triggered the entry
+        (measured from its price at entry), so the move this position bets on is fading."""
+        frac = self.s.strategy.leader_reversal_exit_pct / HUNDRED
+        if frac <= 0 or not pos.entry_leader_price or not pos.entry_lead_move_pct:
+            return False                       # disabled, or a position opened before this existed
+        now = leader_price(view, pos.symbol)
+        if now is None:
+            return False                       # no fresh international price: no decision
+        since = (now - pos.entry_leader_price) / pos.entry_leader_price * HUNDRED
+        give_back = frac * abs(pos.entry_lead_move_pct)
+        return since <= -give_back if pos.side == "long" else since >= give_back
 
     @staticmethod
     def _caught_up(pos: Position) -> bool:
@@ -394,6 +415,7 @@ class PaperEngine:
             margin_tmn=p.margin_per_trade_tmn, notional_tmn=fill["notional"], qty=fill["qty"],
             entry_price=fill["price"], entry_fair=opp.fair, entry_deviation_pct=opp.deviation_pct,
             entry_lead_move_pct=opp.lead_move_pct, entry_expected_net_pct=fill["expected_net_pct"],
+            entry_leader_price=leader_price(view, opp.symbol),
             open_fee=fill["notional"] * self.s.fee(opp.exchange),
             liq_price=liquidation_price(opp.side, fill["price"], p.leverage, p.maintenance_margin_rate),
             opened_at=view.now,

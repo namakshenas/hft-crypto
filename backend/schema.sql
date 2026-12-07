@@ -102,9 +102,11 @@ CREATE TABLE IF NOT EXISTS positions (
     fees_tmn               NUMERIC,
     pnl_tmn                NUMERIC,
     status                 TEXT        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
-    close_reason           TEXT CHECK (close_reason IN ('take_profit', 'stop_loss', 'timeout', 'liquidated')),
+    close_reason           TEXT CONSTRAINT positions_close_reason_check
+                           CHECK (close_reason IN ('take_profit', 'stop_loss', 'leader_reversal', 'timeout', 'liquidated')),
     opened_at              TIMESTAMPTZ NOT NULL,
-    closed_at              TIMESTAMPTZ
+    closed_at              TIMESTAMPTZ,
+    entry_leader_price     NUMERIC
 );
 CREATE INDEX IF NOT EXISTS positions_status ON positions (status);
 CREATE INDEX IF NOT EXISTS positions_closed_at ON positions (closed_at DESC);
@@ -121,3 +123,23 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (
 SELECT create_hypertable('equity_snapshots', 'ts', chunk_time_interval => INTERVAL '7 days', if_not_exists => TRUE);
 
 -- ---- Migrations (append below; keep them idempotent) ----
+
+-- Leader-reversal exit: the leader's price at entry, and the new close reason.
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_leader_price NUMERIC;
+-- The old CHECK may be auto-named positions_close_reason_check1 (the renamed positions_hedged kept
+-- the plain name), so every close_reason check on positions is found by its definition.
+DO $$
+DECLARE c record;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conrelid = 'positions'::regclass AND contype = 'c'
+                     AND pg_get_constraintdef(oid) LIKE '%leader_reversal%') THEN
+        FOR c IN SELECT conname FROM pg_constraint
+                 WHERE conrelid = 'positions'::regclass AND contype = 'c'
+                   AND pg_get_constraintdef(oid) LIKE '%close_reason%' LOOP
+            EXECUTE format('ALTER TABLE positions DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+        ALTER TABLE positions ADD CONSTRAINT positions_close_reason_check CHECK
+            (close_reason IN ('take_profit', 'stop_loss', 'leader_reversal', 'timeout', 'liquidated'));
+    END IF;
+END $$;

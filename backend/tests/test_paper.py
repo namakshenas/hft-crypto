@@ -330,3 +330,85 @@ async def test_failed_save_does_not_open_and_says_why(settings):
     o = sig(v, "1010")
     await engine.on_tick(v, [o])
     assert not engine.open and o.blocked == "could not save the position (database error)"
+
+
+# ---------------------------------------------------------------- leader reversal / per-exchange timeout
+
+def with_leader(view, *mids, coin="BTC"):
+    """Add international quotes (USDT) whose median mid is the middle one of `mids`."""
+    view.intl[coin] = {ex: q(ex, coin, m, m, ts=view.now, ccy="USDT") for ex, m in zip(("binance", "okx", "bybit"), mids)}
+    return view
+
+
+def reversal_engine(settings, pct="50"):
+    st = replace(settings.strategy, leader_reversal_exit_pct=D(pct))
+    return PaperEngine(replace(settings, strategy=st), MemoryStore(), settings.local_exchanges)
+
+
+async def test_leader_reversal_closes_a_long(settings):
+    engine = reversal_engine(settings)
+    v = with_leader(view_at(T0, "999", "1000"), "100", "100", "100")
+    await engine.on_tick(v, [sig(v, "1010", lead="1")])                       # opened on a +1% leader move
+    pos = next(iter(engine.open.values()))
+    assert pos.entry_leader_price == D("100")
+    v = with_leader(view_at(T0 + timedelta(seconds=10), "999", "1000"), "99.6", "99.6", "99.6")
+    assert not await engine.on_tick(v, [sig(v, "1006", lead="-0.4")])          # gave back 0.4% < half: hold
+    v = with_leader(view_at(T0 + timedelta(seconds=20), "999", "1000"), "99.5", "99.4", "99.9")
+    events = await engine.on_tick(v, [sig(v, "1005", lead="-0.5")])            # median 99.5: -0.5% = half
+    assert events[0].position["close_reason"] == "leader_reversal" and not engine.open
+
+
+async def test_leader_reversal_closes_a_short(settings):
+    engine = reversal_engine(settings)
+    v = with_leader(view_at(T0, "1000", "1001"), "100", "100", "100")
+    await engine.on_tick(v, [sig(v, "990", lead="-1")])
+    v = with_leader(view_at(T0 + timedelta(seconds=10), "1000", "1001"), "100.6", "100.6", "100.6")
+    events = await engine.on_tick(v, [sig(v, "996", lead="0.6")])               # +0.6% against a -1% entry
+    assert events[0].position["close_reason"] == "leader_reversal"
+
+
+async def test_leader_reversal_off_or_without_data_holds(settings):
+    engine = reversal_engine(settings, "0")                                     # disabled
+    v = with_leader(view_at(T0, "999", "1000"), "100", "100", "100")
+    await engine.on_tick(v, [sig(v, "1010", lead="1")])
+    v = with_leader(view_at(T0 + timedelta(seconds=10), "999", "1000"), "98", "98", "98")
+    assert not await engine.on_tick(v, [sig(v, "990", lead="-2")])
+    engine = reversal_engine(settings)
+    await engine.on_tick(view_at(T0, "999", "1000"), [sig(view_at(T0, "999", "1000"), "1010")])
+    pos = next(iter(engine.open.values()))
+    assert pos.entry_leader_price is None                                       # no international price
+    assert not await engine.on_tick(v, [sig(v, "990", lead="-2")])              # restored/old position: no decision
+    v = view_at(T0 + timedelta(seconds=20), "999", "1000")                      # leader not fresh now
+    pos.entry_leader_price = D("100")
+    assert not await engine.on_tick(v, [sig(v, "990", lead=None)])
+
+
+async def test_leader_moving_our_way_does_not_close(settings):
+    engine = reversal_engine(settings)
+    v = with_leader(view_at(T0, "999", "1000"), "100", "100", "100")
+    await engine.on_tick(v, [sig(v, "1010", lead="1")])
+    v = with_leader(view_at(T0 + timedelta(seconds=10), "999", "1000"), "101", "101", "101")
+    assert not await engine.on_tick(v, [sig(v, "1020", lead="1")]) and engine.open
+
+
+async def test_max_hold_per_exchange(tmp_path):
+    from app.config import load_settings
+    from .conftest import TEST_CONFIG
+    p = tmp_path / "config.yaml"
+    p.write_text(TEST_CONFIG.replace('bitpin:  {fees: {maker: 0.002, taker: 0.0020},',
+                                     'bitpin:  {max_hold_minutes: 1, fees: {maker: 0.002, taker: 0.0020},')
+                            .replace("depth_levels: 5", "depth_levels: 5\n  leader_reversal_exit_pct: 50"))
+    s = load_settings(p)
+    assert s.exchange("bitpin").max_hold_minutes == 1.0 and s.exchange("nobitex").max_hold_minutes is None
+    assert s.strategy.leader_reversal_exit_pct == D("50")
+    engine = PaperEngine(s, MemoryStore(), s.local_exchanges)
+    assert engine.max_hold_minutes("bitpin") == 1.0 and engine.max_hold_minutes("nobitex") == 5
+    v = view_at(T0, "999", "1000", ex="bitpin", extra={("ETH", "nobitex"): ("999", "1000")})
+    await engine.on_tick(v, [sig(v, "1010", ex="bitpin", fee=D("0.002")), sig(v, "1010", coin="ETH")])
+    assert len(engine.open) == 2
+    v = view_at(T0 + timedelta(seconds=50), "999", "1000", ex="bitpin", extra={("ETH", "nobitex"): ("999", "1000")})
+    assert not await engine.on_tick(v, [])
+    v = view_at(T0 + timedelta(minutes=1), "999", "1000", ex="bitpin", extra={("ETH", "nobitex"): ("999", "1000")})
+    events = await engine.on_tick(v, [])
+    assert [(e.position["exchange"], e.position["close_reason"]) for e in events] == [("bitpin", "timeout")]
+    assert [p.exchange for p in engine.open.values()] == ["nobitex"]           # the default 5 min still runs

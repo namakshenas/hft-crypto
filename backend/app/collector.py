@@ -18,6 +18,7 @@ from .db import Database
 from .opportunities import LeadTracker, Opportunity, RollingStats, compute_opportunities
 from .paper import MemoryStore, PaperEngine
 from .pricing import MarketView, build_view, is_fresh
+from .usdt import UsdtRates
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ class Collector:
         st = settings.strategy
         self.baseline = RollingStats(st.baseline_window_minutes, st.baseline_min_samples)
         self.lead = LeadTracker(st.lead_lookback_seconds, max_gap_seconds=settings.stale_threshold_seconds)
+        self.usdt = UsdtRates(settings.usdt_freeze_minutes, settings.usdt_max_hold_hours, settings.stale_threshold_seconds)
         self.locals: list[BaseAdapter] = []
         self.intls: list[BaseAdapter] = []
         self.engine: PaperEngine | None = None
@@ -157,6 +159,13 @@ class Collector:
         except Exception as exc:
             log.warning("Baseline warm-up skipped: %s", exc)
             return
+        stable = self.s.quote_stablecoin
+        try:   # the newest USDT rate per exchange, even from before the window (the pair halts nightly)
+            for q in await self.db.load_last_quotes(stable, self.local_names, now_utc() - self.usdt.max_hold):
+                if not any(r.exchange == q.exchange and r.symbol == stable for r in rows):
+                    self.usdt.observe(q.exchange, q)
+        except Exception as exc:
+            log.warning("Held USDT rates not loaded: %s", exc)
         if not rows:
             return
         book: dict[tuple[str, str], Quote] = {}
@@ -164,9 +173,12 @@ class Collector:
         while i < len(rows):
             while i < len(rows) and rows[i].ts <= t:
                 book[(rows[i].exchange, rows[i].symbol)] = rows[i]
+                if rows[i].symbol == stable and rows[i].exchange in self.local_names:
+                    self.usdt.observe(rows[i].exchange, rows[i])
                 i += 1
             view = build_view(book, locals_=self.local_names, intls=self.intl_names, coins=self.s.coins,
-                              stable=self.s.quote_stablecoin, now=t, stale_seconds=self.s.stale_threshold_seconds)
+                              stable=stable, now=t, stale_seconds=self.s.stale_threshold_seconds,
+                              usdt_rates=self.usdt.rates(self.local_names, t))
             compute_opportunities(view, self.s, self.baseline, self.lead)
             ticks += 1
             t += interval
@@ -227,6 +239,10 @@ class Collector:
         for q in fresh:
             self.quotes[(q.exchange, q.symbol)] = q
         now = now_utc()
+        stable = self.s.quote_stablecoin
+        got = {q.exchange: q for q in fresh if q.symbol == stable}
+        for a in self.locals:
+            self.usdt.observe(a.name, got.get(a.name), a.stable_listed)
 
         if self.db is not None:
             try:
@@ -236,7 +252,8 @@ class Collector:
 
         view = build_view(
             self.quotes, locals_=self.local_names, intls=self.intl_names, coins=self.s.coins,
-            stable=self.s.quote_stablecoin, now=now, stale_seconds=self.s.stale_threshold_seconds,
+            stable=stable, now=now, stale_seconds=self.s.stale_threshold_seconds,
+            usdt_rates=self.usdt.rates(self.local_names, now),
         )
         opps = compute_opportunities(view, self.s, self.baseline, self.lead)
         if self.db is not None:
@@ -269,7 +286,12 @@ class Collector:
             return {"bid": q.bid, "ask": q.ask, "bid_qty": q.bid_qty, "ask_qty": q.ask_qty,
                     "ts": q.ts, "stale": not is_fresh(q, now, stale_s)}
 
-        usdt = {ex: q_dict(self.quotes.get((ex, self.s.quote_stablecoin))) for ex in self.local_names}
+        usdt = {}
+        for ex in self.local_names:
+            d = q_dict(self.usdt.rate(ex, now) or self.quotes.get((ex, self.s.quote_stablecoin)))
+            if d is not None:
+                d.update(self.usdt.status(ex, now))
+            usdt[ex] = d
         rows = []
         for coin in self.s.coins:
             locals_ = {}
@@ -318,6 +340,7 @@ class Collector:
     def health_view(self) -> dict:
         return {
             "exchanges": list(self.health.values()),
+            "usdt": {ex: self.usdt.status(ex, now_utc()) for ex in self.local_names},
             "last_tick_at": self.last_tick_at,
             "last_tick_ms": self.last_tick_ms,
             "ticks": self.ticks,

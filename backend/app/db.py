@@ -147,6 +147,17 @@ class Database:
         return [Quote(exchange=r["exchange"], symbol=r["symbol"], quote_ccy=r["quote_ccy"], bid=r["bid"],
                       ask=r["ask"], bid_qty=r["bid_qty"], ask_qty=r["ask_qty"], ts=r["ts"]) for r in rows]
 
+    async def load_last_quotes(self, symbol: str, exchanges: list[str], since) -> list:
+        """Newest stored quote of `symbol` per exchange since `since` (seeds held USDT rates)."""
+        async with self.pool.acquire() as con:
+            rows = await con.fetch(
+                "SELECT DISTINCT ON (exchange) ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty "
+                "FROM quotes WHERE symbol = $1 AND exchange = ANY($2::text[]) AND ts >= $3 "
+                "ORDER BY exchange, ts DESC", symbol, exchanges, since,
+            )
+        return [Quote(exchange=r["exchange"], symbol=r["symbol"], quote_ccy=r["quote_ccy"], bid=r["bid"],
+                      ask=r["ask"], bid_qty=r["bid_qty"], ask_qty=r["ask_qty"], ts=r["ts"]) for r in rows]
+
     async def reset(self) -> None:
         """Delete all paper-trading data (positions + equity snapshots). Market data is kept."""
         async with self.pool.acquire() as con:

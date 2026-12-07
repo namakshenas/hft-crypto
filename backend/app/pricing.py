@@ -59,15 +59,23 @@ def build_view(
     stable: str,
     now: datetime,
     stale_seconds: float,
+    usdt_rates: dict[str, Quote] | None = None,
 ) -> MarketView:
-    """Drop stale quotes, then compute synthetic prices, per-local reference prices and premiums."""
+    """Drop stale quotes, then compute synthetic prices, per-local reference prices and premiums.
+
+    `usdt_rates` (local ex -> USDT/TMN quote) replaces the stored USDT quotes: rates held while the
+    pair is halted are used even though they are older than the stale threshold (see usdt.py).
+    """
     view = MarketView(now=now)
+    if usdt_rates is not None:
+        view.usdt = {ex: q for ex, q in usdt_rates.items() if ex in locals_}
     for (ex, sym), q in quotes.items():
         if not is_fresh(q, now, stale_seconds):
             continue
         if ex in locals_:
             if sym == stable:
-                view.usdt[ex] = q
+                if usdt_rates is None:
+                    view.usdt[ex] = q
             elif sym in coins:
                 view.local.setdefault(sym, {})[ex] = q
         elif ex in intls and sym in coins:

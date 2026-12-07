@@ -2,7 +2,7 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Ex, PageTitle, Section, Stat, Waiting } from "@/components/common";
+import { Ex, PageTitle, Section, Stat, UsdtBadge, Waiting } from "@/components/common";
 import { useLive, useNow } from "@/components/live-provider";
 import { ago, dateTime } from "@/lib/format";
 import type { ExchangeHealth } from "@/lib/types";
@@ -21,6 +21,9 @@ export default function HealthPage() {
   if (!meta || !snapshot) return <Waiting what="health data" />;
   const h = snapshot.health;
   const totalErrors = h.exchanges.reduce((s, e) => s + e.error_count, 0);
+  // Stale = missed at least one tick. A healthy exchange is up to one interval + one tick old
+  // when shown, so the 15 s quote limit would flag it while nothing is wrong.
+  const staleAfter = meta.fetch_interval_seconds * 2 + 5;
 
   return (
     <>
@@ -31,13 +34,14 @@ export default function HealthPage() {
         <Stat label="Ticks since start" value={h.ticks.toLocaleString("en-US")} />
         <Stat label="Errors since start" value={totalErrors.toLocaleString("en-US")} sub={`${h.sse_clients} live client(s)`} />
       </div>
-      <Section title="Exchanges" description={`Quotes older than ${meta.stale_threshold_seconds}s are dropped as stale.`}>
+      <Section title="Exchanges" description={`Fetched every ${meta.fetch_interval_seconds}s. Stale = no update for ${staleAfter}s (a missed tick). Pricing separately drops coin quotes older than ${meta.stale_threshold_seconds}s. USDT rate: halted = the pair isn't trading (nightly by regulation) and its last rate is held.`}>
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Exchange</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>USDT rate</TableHead>
               <TableHead>Last update</TableHead>
               <TableHead className="text-right">Latency</TableHead>
               <TableHead className="text-right">Quotes</TableHead>
@@ -51,7 +55,11 @@ export default function HealthPage() {
               <TableRow key={e.exchange}>
                 <TableCell><Ex name={e.exchange} /></TableCell>
                 <TableCell className="text-muted-foreground">{e.kind === "local" ? "local · traded" : "international · reference"}</TableCell>
-                <TableCell><StatusBadge h={e} now={now} staleAfter={meta.stale_threshold_seconds} /></TableCell>
+                <TableCell><StatusBadge h={e} now={now} staleAfter={staleAfter} /></TableCell>
+                <TableCell className="text-xs">{e.kind === "local" ? (
+                  <span className="flex items-center gap-1.5"><UsdtBadge s={h.usdt?.[e.exchange]} />
+                    {h.usdt?.[e.exchange]?.state === "halted" ? <span className="text-muted-foreground">{h.usdt[e.exchange].reason}</span> : null}</span>
+                ) : <span className="text-muted-foreground">—</span>}</TableCell>
                 <TableCell className="font-mono text-xs tabular-nums">
                   <div>{ago(e.last_success, now)}</div>
                   <div className="text-muted-foreground">{dateTime(e.last_success)}</div>

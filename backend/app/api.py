@@ -163,6 +163,7 @@ async def meta():
         "quote_stablecoin": s.quote_stablecoin,
         "fetch_interval_seconds": s.fetch_interval_seconds,
         "stale_threshold_seconds": s.stale_threshold_seconds,
+        "usdt_freeze_minutes": s.usdt_freeze_minutes, "usdt_max_hold_hours": s.usdt_max_hold_hours,
         "min_net_spread_pct": s.min_net_spread_pct,
         "fees": {ex: {"maker": s.exchange(ex).maker_fee, "taker": s.exchange(ex).taker_fee}
                  for ex in c.local_names},

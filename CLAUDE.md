@@ -42,7 +42,7 @@ QUOTE_STABLECOIN=USDT
    - `synthetic_ask = intl_ask_usdt × local_usdt_ask_tmn`
    - Example: BTC on Binance → Binance-Nobitex, Binance-Wallex, Binance-Bitpin, Binance-Tabdeal.
    - Synthetic prices are a **reference** (global fair value) that drives the signal; trades always happen at local bid/ask, never at synthetic prices.
-5. Drop any quote older than 15 seconds (stale) or from a closed market.
+5. Drop any quote older than 15 seconds (stale) or from a closed market. **Exception: each local exchange's USDT/TMN rate.** By regulation the pair stops trading every night (about 22:00–11:00 Tehran time), so the reference price must always be computed: the USDT book is fetched even when the exchange's market list calls it closed, and the last rate is **held** (`usdt.py`) and tagged **halted** when its price hasn't changed for `usdt_freeze_minutes` (default 5), the market is suspended / not listed, or the exchange doesn't return it. A held rate older than `usdt_max_hold_hours` (default 16) is not used. USDT is never traded, only used for conversion.
 6. Use `Decimal` in Python and `NUMERIC` in Postgres. Never floats for money.
 
 ## Role of each exchange group (important)
@@ -134,7 +134,7 @@ All pages sit behind the login (see Login below). Pages built with shadcn compon
 1. **Live prices**: coin × exchange table in Toman (locals + synthetic internationals).
 2. **Opportunities**, top to bottom: a live **Closest to entry** bar chart (one bar per coin at its best exchange: the weaker of leader move ÷ `lead_min_move_pct` and expected gross at the fill price ÷ (round-trip fee + `entry_min_net_pct`), 0 when the book can't fill the trade size; a position opens when it crosses 100%, plain HTML bars, no library), then a board of the best current signals (exchange, side, entry price, fair, leader move, usual premium, lag, expected gross/net, fees, entry status), color-coded by expected net, then a lag matrix (coin × local exchange: lag vs its usual premium, expected net, and the leader's recent move per coin).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees paid, used/free margin; an open-positions table (exchange, side, entry → now, leader move, lag entry → now) with live unrealized PnL per position (green for profit, red for loss) and distance to liquidation; a closed-positions table with realized PnL. A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all positions and equity snapshots and starts again from the starting capital (market data and premium baselines are kept).
-4. **Health**: last update time and error count per exchange.
+4. **Health**: last update time and error count per exchange (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick), plus each local exchange's USDT rate tag (live / halted · held / no rate). The Live prices page shows the same tag on its USDT cards.
 5. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as entry rules, exit rules, risk limits, capital and trade size, order book, markets, plus a per-exchange table (capital, fees, round trip, gross needed, margin support, symbol names, request budget), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 No charting library unless explicitly asked (the bar chart is plain HTML/CSS).
@@ -162,6 +162,7 @@ backend/
   app/
     adapters/        # nobitex.py, wallex.py, bitpin.py, tabdeal.py, international.py (ccxt)
     collector.py     # 10s fetch loop, normalizes quotes, writes to DB
+    usdt.py          # each local's USDT/TMN rate: live, or halted (nightly) and held
     pricing.py       # unit conversion, synthetic prices
     opportunities.py # follower signals: premium baselines, leader move, expected net after fees
     paper.py         # paper-trading engine (one exchange per position)

@@ -2,10 +2,10 @@
 
 import { Fragment } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Ex, PageTitle, Section, StaleBadge, Stat, Waiting } from "@/components/common";
+import { Ex, PageTitle, Section, StaleBadge, Stat, Waiting, UsdtBadge } from "@/components/common";
 import { useLive } from "@/components/live-provider";
 import { pct, titleCase, toman } from "@/lib/format";
-import type { PriceRow, QuoteView } from "@/lib/types";
+import type { PriceRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function BidAsk({ bid, ask, stale, muted, title }: { bid?: string; ask?: string; stale?: boolean; muted?: boolean; title?: string }) {
@@ -52,14 +52,14 @@ export default function PricesPage() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {locals.map((ex) => {
-          const q: QuoteView | null = usdt[ex] ?? null;
+          const q = usdt[ex] ?? null;
           return (
             <Stat
               key={ex}
               label={`${titleCase(ex)} · ${stable}/TMN`}
               value={q ? toman(q.bid) : "—"}
-              sub={q ? <>ask {toman(q.ask)} {q.stale ? <StaleBadge /> : null}</> : "no quote"}
-              valueClass={q?.stale ? "opacity-40" : undefined}
+              sub={q ? <>ask {toman(q.ask)} {q.state ? <UsdtBadge s={q} /> : q.stale ? <StaleBadge /> : null}</> : "no quote"}
+              valueClass={!q || q.state === "none" || (!q.state && q.stale) ? "opacity-40" : undefined}
             />
           );
         })}

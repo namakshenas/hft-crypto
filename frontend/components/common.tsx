@@ -11,6 +11,20 @@ export function Signed({ value, children, className }: { value: string | number 
   return <span className={cn("font-mono tabular-nums", signClass(value), className)}>{children}</span>;
 }
 
+/** Live / halted tag of a local exchange's USDT/TMN rate (the pair halts nightly by regulation). */
+export function UsdtBadge({ s }: { s: { state: string; reason: string | null; since: string | null } | null | undefined }) {
+  if (!s) return null;
+  if (s.state === "live") return <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700">live</Badge>;
+  if (s.state === "none") return <Badge variant="outline" className="border-red-300 bg-red-50 text-red-700">no rate</Badge>;
+  const since = s.since ? new Date(s.since).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null;
+  return (
+    <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-700"
+      title={`USDT/TMN is not trading (${s.reason}${since ? ` since ${since}` : ""}). Its last rate is held, so fair prices are still computed.`}>
+      halted · held
+    </Badge>
+  );
+}
+
 export function StaleBadge() {
   return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-700">stale</Badge>;
 }

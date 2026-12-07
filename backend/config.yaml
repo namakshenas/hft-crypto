@@ -7,6 +7,12 @@ stale_threshold_seconds: 15
 http_timeout_seconds: 8
 # How often closed/suspended-market lists are refreshed (seconds).
 market_status_refresh_seconds: 300
+# USDT/TMN stops trading every night by regulation (about 22:00-11:00 Tehran time). Each local
+# exchange's last USDT rate is then HELD so fair prices are always computed, and tagged "halted"
+# when its price hasn't changed for usdt_freeze_minutes, the market is suspended / not listed, or
+# the exchange doesn't return it. A held rate older than usdt_max_hold_hours is no longer used.
+usdt_freeze_minutes: 5
+usdt_max_hold_hours: 16
 
 # Opportunities board: flag a signal when its expected net (after 2 fills) is above this
 # and the leader moved at least lead_min_move_pct in its direction.

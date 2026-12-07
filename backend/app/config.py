@@ -107,6 +107,9 @@ class Settings:
     session_hours: int
     cookie_secure: str  # auto | true | false
     collector_enabled: bool
+    # USDT/TMN halts nightly by regulation: hold the last rate (see usdt.py).
+    usdt_freeze_minutes: float = 5
+    usdt_max_hold_hours: float = 16
 
     def exchange(self, name: str) -> ExchangeConfig:
         return self.exchanges.get(name) or ExchangeConfig(name=name)
@@ -225,6 +228,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         stale_threshold_seconds=float(cfg.get("stale_threshold_seconds", 15)),
         http_timeout_seconds=float(cfg.get("http_timeout_seconds", 8)),
         market_status_refresh_seconds=float(cfg.get("market_status_refresh_seconds", 300)),
+        usdt_freeze_minutes=float(cfg.get("usdt_freeze_minutes", 5)),
+        usdt_max_hold_hours=float(cfg.get("usdt_max_hold_hours", 16)),
         min_net_spread_pct=D(cfg.get("min_net_spread_pct", 0)),
         symbol_fallbacks={
             str(k).upper(): [str(x).upper() for x in (v or [])]

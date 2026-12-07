@@ -62,6 +62,10 @@ function sections(m: Meta) {
       help: "How often all prices are fetched. Every signal, entry, exit and PnL update runs on this tick." },
     { label: "Stale after", key: "stale_threshold_seconds", value: `${m.stale_threshold_seconds} s`,
       help: "A price older than this is ignored: no signal, no entry, and an open position keeps its last value, marked stale." },
+    { label: "USDT halt detection", key: "usdt_freeze_minutes", value: `${m.usdt_freeze_minutes} min`,
+      help: "USDT/TMN stops trading every night by regulation. A local exchange's USDT rate is tagged halted when its price hasn't changed for this long, the market is suspended or not listed, or the exchange doesn't return it. Its last rate is then held, so fair prices are always computed." },
+    { label: "USDT rate kept up to", key: "usdt_max_hold_hours", value: `${m.usdt_max_hold_hours} h`,
+      help: "A held USDT rate older than this is no longer used (that exchange then has no fair price). Covers the nightly halt of about 13 hours." },
     { label: "Symbol fallbacks", key: "symbol_fallbacks", value: Object.keys(m.symbol_fallbacks).length
         ? list(Object.entries(m.symbol_fallbacks).map(([c, alt]) => `${c} → ${alt.join("/")}`)) : "none",
       help: "Other names to try when an exchange lists a coin under an old ticker (e.g. GRAM is the former TON)." },

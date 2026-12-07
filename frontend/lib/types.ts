@@ -8,6 +8,8 @@ export interface Meta {
   quote_stablecoin: string;
   fetch_interval_seconds: number;
   stale_threshold_seconds: number;
+  usdt_freeze_minutes: number;
+  usdt_max_hold_hours: number;
   min_net_spread_pct: Dec;
   fee_type: string;
   fees: Record<string, { maker: Dec; taker: Dec }>;
@@ -42,6 +44,14 @@ export interface Meta {
     depth_levels: number;
     enforce_margin_support: boolean;
   };
+}
+
+/** A local exchange's USDT/TMN rate: live, or halted (the pair stops trading nightly) and held. */
+export interface UsdtStatus {
+  state: "live" | "halted" | "none";
+  reason: string | null;        // "price unchanged" | "market suspended" | "no reply" | "no USDT rate"
+  since: string | null;
+  rate_ts: string | null;       // when the rate in use was fetched
 }
 
 export interface QuoteView {
@@ -164,11 +174,12 @@ export interface ExchangeHealth {
 
 export interface Snapshot {
   ts: string;
-  prices: { usdt: Record<string, QuoteView | null>; rows: PriceRow[] };
+  prices: { usdt: Record<string, (QuoteView & UsdtStatus) | null>; rows: PriceRow[] };
   opportunities: Opportunity[];
   portfolio: Portfolio;
   health: {
     exchanges: ExchangeHealth[];
+    usdt: Record<string, UsdtStatus>;
     last_tick_at: string | null;
     last_tick_ms: number | null;
     ticks: number;

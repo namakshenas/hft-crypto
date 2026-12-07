@@ -134,6 +134,8 @@ class BaseAdapter:
         self.max_rpm = settings.exchange(name).max_requests_per_minute
         self._recent_requests: deque[float] = deque()   # monotonic start times, last 60 s
         self._last_fetched: dict[str, float] = {}         # coin -> monotonic time of its last good fetch
+        # Is the stablecoin market (USDT/TMN) open in this exchange's own list? None = unknown.
+        self.stable_listed: bool | None = None
 
     async def maybe_refresh_status(self) -> None:
         """Refresh the list of open markets every `market_status_refresh_seconds`."""
@@ -150,8 +152,17 @@ class BaseAdapter:
         return None
 
     def resolve(self, coin: str, native: callable, available: set[str] | dict | None = None) -> str | None:
-        """First candidate name for `coin` whose native symbol is available."""
-        pool = available if available is not None else self.tradable
+        """First candidate name for `coin` whose native symbol is available.
+
+        The stablecoin (USDT/TMN) is fetched even when the market list calls it closed: it halts
+        nightly by regulation but is only a conversion rate (see usdt.py). Whether the list shows
+        it open is kept in `stable_listed` for the "halted" tag."""
+        if coin == self.settings.quote_stablecoin:
+            cands = [native(c) for c in self.settings.symbol_candidates(self.name, coin)]
+            self.stable_listed = None if self.tradable is None else any(s in self.tradable for s in cands)
+            pool = available
+        else:
+            pool = available if available is not None else self.tradable
         for cand in self.settings.symbol_candidates(self.name, coin):
             sym = native(cand)
             if pool is None or sym in pool:

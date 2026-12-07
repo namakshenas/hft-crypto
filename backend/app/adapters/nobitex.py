@@ -29,7 +29,8 @@ class NobitexAdapter(BaseAdapter):
         pool = set(books) if self.tradable is None else set(books) & self.tradable
         quotes = []
         for coin in symbols:
-            sym = self.resolve(coin, lambda c: f"{c}IRT", pool)
+            # the stablecoin ignores the open-market list (it halts nightly, see usdt.py)
+            sym = self.resolve(coin, lambda c: f"{c}IRT", set(books) if coin == self.settings.quote_stablecoin else pool)
             if not sym:
                 continue
             book = books[sym]

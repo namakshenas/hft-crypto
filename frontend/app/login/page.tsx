@@ -42,7 +42,7 @@ function LoginForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>Arbitrage Monitor</CardTitle>
+        <CardTitle>Market Maker · paper</CardTitle>
         <CardDescription>Sign in to continue.</CardDescription>
       </CardHeader>
       <CardContent>

@@ -1,5 +1,5 @@
-# Per-exchange details and strategy defaults.
-# Exchange and coin LISTS live in .env (LOCAL_EXCHANGES, INTERNATIONAL_EXCHANGES, COINS).
+# Per-exchange details and market-making defaults.
+# Exchange and coin LISTS live in .env (LOCAL_EXCHANGES, COINS).
 # Everything here is keyed by the exchange names used in .env.
 
 fetch_interval_seconds: 10
@@ -7,16 +7,6 @@ stale_threshold_seconds: 15
 http_timeout_seconds: 8
 # How often closed/suspended-market lists are refreshed (seconds).
 market_status_refresh_seconds: 300
-# USDT/TMN stops trading every night by regulation (about 22:00-11:00 Tehran time). Each local
-# exchange's last USDT rate is then HELD so fair prices are always computed, and tagged "halted"
-# when its price hasn't changed for usdt_freeze_minutes, the market is suspended / not listed, or
-# the exchange doesn't return it. A held rate older than usdt_max_hold_hours is no longer used.
-usdt_freeze_minutes: 5
-usdt_max_hold_hours: 16
-
-# Opportunities board: flag a signal when its expected net (after 2 fills) is above this
-# and the leader moved at least lead_min_move_pct in its direction.
-min_net_spread_pct: 0.0
 
 # If a coin is not listed under its own name, try these names in order.
 # GRAM is the former TON (Toncoin).
@@ -31,98 +21,72 @@ paper:
   # Share of starting_capital_tmn per local exchange (only when capital_per_exchange_tmn is 0).
   # Missing exchanges get an equal split of whatever is left; empty = equal split.
   capital_split: {}
-  leverage: 10
-  # Margin per position; x leverage = notional, all on ONE local exchange.
-  margin_per_trade_tmn: 5000000
-  maintenance_margin_rate: 0.005
-  # Fees: market orders pay the taker fee on every fill.
-  fee_type: taker
 
-strategy:
-  # Follower strategy: the internationals lead, the locals follow with a delay. When the leader
-  # moves and one local exchange hasn't followed yet, trade only that exchange (long if it has
-  # to catch up upwards, short if downwards). See backend/app/opportunities.py.
-  #
-  # Entry: the leader (median international price, USDT) moved >= lead_min_move_pct within
-  # lead_lookback_seconds, the local exchange lags its usual premium in that direction, and the
-  # expected result of catching up (at that exchange's own bid/ask, after open + close fees)
-  # is >= entry_min_net_pct.
-  # Loosened for more trades (paper testing); the measured break-even leader move is ~0.7–1%.
-  # 0.4%: 0.2% moves mostly timed out at a loss (fees + bid/ask gap eat a small catch-up).
-  entry_min_net_pct: 0.1
-  lead_min_move_pct: 0.4
-  lead_lookback_seconds: 60
-  # Each exchange's usual premium over the internationals (rolling mean) and the samples
-  # needed before it is trusted (30 = 5 minutes at 10 s ticks).
-  # 20 min: two instances agree soon after a restart; a 2-min lag still stays ~90% visible.
-  baseline_window_minutes: 20
-  baseline_min_samples: 30
-  entry_confirm_ticks: 1
-  max_open_positions: 10
-  # true: one position per coin across all exchanges (one leader move, one bet).
-  # false: the same coin may be open on several exchanges at once (one per coin and exchange).
-  one_position_per_coin: false
-  cooldown_minutes: 5
-  # Close: back at its usual premium and profitable after all fees (take profit), loss >= this
-  # % of margin (stop loss), the leader reversing (below), max_hold_minutes (timeout: the locals
-  # that follow do so within ~1-3 minutes), or liquidation.
-  stop_loss_pct_of_margin: 20
-  # Leader reversal: close once the leader (median international price) has given back this %
-  # of the move that triggered the entry, measured from its price at entry. 50 = half: a long
-  # opened on a +0.6% leader move closes when the leader is 0.3% below its entry price.
-  # 0 = off (hold until take profit / stop loss / timeout).
-  leader_reversal_exit_pct: 50
-  # Default timeout; a local exchange can set its own `max_hold_minutes` under `exchanges`.
-  max_hold_minutes: 5
-  # Order-book levels walked for fill prices.
-  # Only changes how many levels are kept from the books we already download: Nobitex, Wallex
-  # (one call for all markets) and Bitpin send ~20+ levels anyway; Tabdeal gets `limit=20` on
-  # the same calls. The number of requests (and so the rate-limit risk) does not change.
+# Market making (paper). Every market is ONE coin on ONE exchange, on its own: only that
+# exchange's own order book and its own recent trades are used. No other exchange, no fair
+# price, no comparison between exchanges. Spot only (no leverage, no short): it starts with
+# Toman, buys with a resting bid and sells what it holds with a resting ask.
+# See backend/app/mm.py.
+mm:
+  # Toman per quote (each bid / ask).
+  order_size_tmn: 5000000
+  # At most this much coin per market, at cost: no new bid beyond it.
+  max_inventory_tmn: 15000000
+  # Quotes sit one price step inside the best bid and ask. Quote only when that captured gap
+  # (our ask - our bid) is at least 2 maker fees (buy + sell) + min_edge_pct, and the book's own
+  # gap is at most max_spread_pct (a wider book is a dead market).
+  min_edge_pct: 0.1
+  max_spread_pct: 3.0
+  # Fills need trades: skip markets with fewer of their own trades than this per minute,
+  # counted over activity_window_minutes from the exchange's recent-trades list.
+  min_trades_per_minute: 0.5
+  activity_window_minutes: 10
+  # Order-book imbalance over the top imbalance_levels levels per side:
+  # (bid qty - ask qty) / (bid qty + ask qty), -1..+1. At <= -imbalance_pull (sellers heavy)
+  # there is no bid; at >= +imbalance_pull (buyers heavy) there is no ask.
+  imbalance_levels: 5
+  imbalance_pull: 0.6
+  # Markets quoted at once per exchange (best captured gap x trades per minute first). An
+  # exchange can set its own under `exchanges`. Each one needs a recent-trades call per tick.
+  max_quoted_markets: 3
+  # Inventory risk: sell everything at market (taker fee) after this long, or once the
+  # unrealized loss reaches stop_loss_pct of the inventory's cost.
+  inventory_max_hold_minutes: 30
+  stop_loss_pct: 2.0
+  # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
+  # No extra requests: the books are downloaded anyway.
   depth_levels: 20
-  # Only open when the exchange allows a leveraged long / a short for that coin
-  # (margin_long / margin_short under `exchanges` below).
-  enforce_margin_support: true
-  # Skip an exchange whose own bid/ask gap is wider than this (%): an illiquid book whose
-  # prices can't be traded at size and can't be marked reliably.
-  max_book_spread_pct: 1.0
 
-# Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange.
-# margin_long / margin_short: "*" = every coin, or a list of coins, or [] = none.
-# These are PLACEHOLDERS too: verify which coins each exchange lets you trade
-# with leverage / short before relying on the simulation.
-# max_hold_minutes (local exchanges, optional): its own timeout; without it, strategy.max_hold_minutes.
+# Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange (incl. volume tiers).
+# Resting quotes pay the maker fee; a market exit (timeout / stop loss) pays the taker fee.
+# trade_requests_per_minute: budget for recent-trades calls (one per quoted market per tick).
+# max_requests_per_minute: overall cap on every request to that exchange (0 = none).
 exchanges:
   nobitex:
     fees: {maker: 0.0020, taker: 0.0025}
-    max_hold_minutes: 3   # timeout: it follows within ~1-3 min
-    margin_long: "*"
-    margin_short: "*"
+    # Nobitex docs: recent trades 60 requests/minute, order book 300/minute (per IP).
+    trade_requests_per_minute: 36
+    max_quoted_markets: 4
     symbol_map: {}
   wallex:
     fees: {maker: 0.0020, taker: 0.0025}
-    margin_long: "*"
-    margin_short: "*"
+    # Wallex answers with x-ratelimit-limit: 600.
+    trade_requests_per_minute: 60
+    max_quoted_markets: 4
     symbol_map: {}
   bitpin:
     fees: {maker: 0.0020, taker: 0.0025}
-    max_hold_minutes: 1   # timeout: it follows within ~10-20 s
     # One order-book call per market and ~60 requests/minute allowed: stay under it.
-    # 48/min = 8 per 10 s tick, stalest symbols first (see adapters/bitpin.py).
+    # 48/min = 8 per 10 s tick for books AND trades together: quoted markets first
+    # (book + trades), the rest of the books stalest first (see adapters/bitpin.py).
     request_interval_seconds: 0.3
     max_requests_per_minute: 48
-    margin_long: "*"
-    margin_short: "*"
+    trade_requests_per_minute: 18
+    max_quoted_markets: 2
     symbol_map: {}
   tabdeal:
     fees: {maker: 0.0020, taker: 0.0025}
-    max_hold_minutes: 1   # timeout: it follows within ~10-20 s
-    margin_long: "*"
-    margin_short: "*"
-    symbol_map: {}
-  # International exchanges: price reference only, never traded.
-  binance:
-    symbol_map: {}
-  okx:
-    symbol_map: {}
-  bybit:
+    # Tabdeal's docs state no number: stay modest.
+    trade_requests_per_minute: 36
+    max_quoted_markets: 4
     symbol_map: {}

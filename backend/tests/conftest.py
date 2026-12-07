@@ -8,9 +8,7 @@ import pytest
 # Deterministic env before any app import (env wins over the root .env).
 os.environ.update({
     "LOCAL_EXCHANGES": "nobitex,wallex,bitpin,tabdeal",
-    "INTERNATIONAL_EXCHANGES": "binance,okx,bybit",
     "COINS": "BTC,ETH,GRAM",
-    "QUOTE_STABLECOIN": "USDT",
     "DATABASE_URL": "memory://",
     "COLLECTOR_ENABLED": "false",
     "ADMIN_USERNAME": "admin",
@@ -28,34 +26,29 @@ T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 TEST_CONFIG = textwrap.dedent("""
     fetch_interval_seconds: 10
     stale_threshold_seconds: 15
-    min_net_spread_pct: 0
     symbol_fallbacks: {GRAM: [TON]}
     paper:
-      starting_capital_tmn: 100000000
-      capital_split: {}
-      leverage: 10
-      margin_per_trade_tmn: 5000000
-      maintenance_margin_rate: 0.005
-      fee_type: taker
-    strategy:
-      entry_min_net_pct: 0.3
-      lead_min_move_pct: 0.5
-      lead_lookback_seconds: 30
-      baseline_window_minutes: 60
-      baseline_min_samples: 3
-      entry_confirm_ticks: 1
-      max_open_positions: 5
-      cooldown_minutes: 5
-      stop_loss_pct_of_margin: 20
-      max_hold_minutes: 5
-      depth_levels: 5
-      enforce_margin_support: true
+      capital_per_exchange_tmn: 100000000
+    mm:
+      order_size_tmn: 5000000
+      max_inventory_tmn: 15000000
+      min_edge_pct: 0.1
+      max_spread_pct: 3
+      min_trades_per_minute: 0.5
+      activity_window_minutes: 10
+      imbalance_levels: 5
+      imbalance_pull: 0.6
+      max_quoted_markets: 3
+      inventory_max_hold_minutes: 30
+      stop_loss_pct: 2
+      depth_levels: 20
     exchanges:
-      nobitex: {fees: {maker: 0.002, taker: 0.0025}, margin_long: "*", margin_short: "*"}
-      wallex:  {fees: {maker: 0.002, taker: 0.0025}, margin_long: "*", margin_short: "*"}
-      bitpin:  {fees: {maker: 0.002, taker: 0.0020}, margin_long: "*", margin_short: [BTC]}
-      tabdeal: {fees: {maker: 0.002, taker: 0.0025}, margin_long: "*", margin_short: "*", symbol_map: {GRAM: TON}}
+      nobitex: {fees: {maker: 0.002, taker: 0.0025}, trade_requests_per_minute: 36, max_quoted_markets: 2}
+      wallex:  {fees: {maker: 0.002, taker: 0.0025}}
+      bitpin:  {fees: {maker: 0.002, taker: 0.0025}, max_requests_per_minute: 48, trade_requests_per_minute: 18}
+      tabdeal: {fees: {maker: 0.002, taker: 0.0025}, symbol_map: {GRAM: TON}}
 """)
+
 
 
 @pytest.fixture
@@ -65,10 +58,14 @@ def settings(tmp_path):
     return load_settings(p)
 
 
-def q(exchange, symbol, bid, ask, *, ts=T0, ccy="TMN", depth="1000000"):
-    return Quote(exchange=exchange, symbol=symbol, quote_ccy=ccy, bid=Decimal(str(bid)), ask=Decimal(str(ask)),
-                 bid_qty=Decimal("1"), ask_qty=Decimal("1"), ts=ts,
-                 bid_depth=Decimal(depth), ask_depth=Decimal(depth))
+def q(exchange, symbol, bid, ask, *, ts=T0, ccy="TMN", depth="1000000", bids=None, asks=None):
+    """A quote; `bids` / `asks` = [(price, qty), ...] levels (default: one level of `depth`)."""
+    D = lambda x: Decimal(str(x))  # noqa: E731
+    bl = tuple((D(p), D(s)) for p, s in bids) if bids else ((D(bid), D(depth)),)
+    al = tuple((D(p), D(s)) for p, s in asks) if asks else ((D(ask), D(depth)),)
+    return Quote(exchange=exchange, symbol=symbol, quote_ccy=ccy, bid=D(bid), ask=D(ask),
+                 bid_qty=bl[0][1], ask_qty=al[0][1], ts=ts,
+                 bid_depth=sum(s for _, s in bl), ask_depth=sum(s for _, s in al), bid_levels=bl, ask_levels=al)
 
 
 @pytest.fixture

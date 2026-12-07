@@ -11,7 +11,7 @@ import { ago } from "@/lib/format";
 
 const NAV = [
   { href: "/", label: "Live prices" },
-  { href: "/opportunities", label: "Opportunities" },
+  { href: "/markets", label: "Markets" },
   { href: "/portfolio", label: "Paper portfolio" },
   { href: "/health", label: "Health" },
   { href: "/settings", label: "Settings" },
@@ -34,7 +34,7 @@ export function AppHeader() {
   return (
     <header className="sticky top-0 z-20 border-b bg-background/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
-        <Link href="/" className="font-semibold tracking-tight">Arbitrage Monitor</Link>
+        <Link href="/" className="font-semibold tracking-tight">Market Maker · paper</Link>
         <Tabs value={current}>
           <TabsList>
             {NAV.map((n) => (

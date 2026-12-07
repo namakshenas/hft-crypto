@@ -1,18 +1,19 @@
-"""Bitpin. Toman markets (…_IRT) are quoted in Toman. One order-book call per market.
+"""Bitpin. Toman markets (…_IRT) are quoted in Toman. One order-book call per market, and one
+recent-trades call per market (the last 100 trades).
 
-Bitpin has no all-markets order book and allows roughly 60 requests a minute, while one
-book per symbol every 10 s would need ~80. So each tick fetches only the symbols whose
-quote is oldest, within `max_requests_per_minute` (config.yaml). With 13 symbols and
-8 requests a tick, every symbol is refreshed at least every second tick (~20 s), so a
-quote is at most ~10-13 s old when a tick reads it: still inside the 15 s stale rule.
-Quotes that do go stale are dropped by the normal freshness check.
+Bitpin has no all-markets order book and allows roughly 60 requests a minute, while one book
+per symbol every 10 s would need ~70. So every request (books and trades) shares
+`max_requests_per_minute` (config.yaml): each tick the quoted / held markets get their book
+first, `reserve` requests are left for their recent trades, and the rest of the books go to
+the symbols fetched longest ago. Quotes that go stale are dropped by the freshness check.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
-from .base import TMN, BaseAdapter, Quote, now_utc, quote_from_book
+from .base import TMN, BaseAdapter, Quote, Trade, make_trades, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api.bitpin.org"
@@ -28,10 +29,13 @@ class BitpinAdapter(BaseAdapter):
             if m.get("quote") == "IRT" and m.get("tradable", True) and not m.get("suspended", False)
         }
 
-    async def fetch(self, symbols: list[str]) -> list[Quote]:
+    async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()
         native = {c: s for c in symbols if (s := self.resolve(c, lambda x: f"{x}_IRT"))}
-        coins = self.due_first(list(native), self.request_budget())
+        budget = self.request_budget()
+        if budget is not None:
+            budget = max(0, budget - reserve)
+        coins = self.due_first(list(native), budget, priority)
         sem = asyncio.Semaphore(self.max_concurrency)
 
         async def one(coin: str) -> Quote | None:
@@ -41,7 +45,7 @@ class BitpinAdapter(BaseAdapter):
             return quote_from_book(
                 exchange=self.name, symbol=coin, quote_ccy=TMN,
                 bids=book.get("bids") or [], asks=book.get("asks") or [],
-                levels=self.settings.strategy.depth_levels, ts=now_utc(),
+                levels=self.settings.mm.depth_levels, ts=now_utc(),
             )
 
         # Keep what finished in time instead of losing the whole batch to the collector's timeout.
@@ -63,3 +67,15 @@ class BitpinAdapter(BaseAdapter):
         for e in errors:
             log.warning("%s: %s", self.name, e)
         return quotes
+
+    async def fetch_trades(self, coin: str) -> list[Trade]:
+        sym = self.native.get(coin) or f"{coin}_IRT"
+        data = await self.get_json(f"{BASE}/api/v1/mth/matches/{sym}/", trades=True)
+        rows = []
+        for t in data or []:
+            try:
+                ts = datetime.fromtimestamp(float(t.get("time")), tz=timezone.utc)
+            except (TypeError, ValueError, OverflowError, OSError):
+                ts = None
+            rows.append((t.get("price"), t.get("base_amount"), ts, str(t.get("id"))))
+        return make_trades(self.name, coin, rows)

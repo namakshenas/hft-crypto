@@ -40,67 +40,50 @@ class ExchangeConfig:
     name: str
     maker_fee: Decimal = Decimal("0")
     taker_fee: Decimal = Decimal("0")
-    margin_long: Any = "*"
-    margin_short: Any = "*"
     symbol_map: dict[str, str] = field(default_factory=dict)
     # Minimum seconds between request starts (per-market APIs with tight rate limits).
     request_interval_seconds: float = 0.0
-    max_requests_per_minute: int = 0   # 0 = no budget (fetch every symbol every tick)
-    max_hold_minutes: float | None = None  # local exchanges: own timeout (None = strategy default)
-
-    def supports(self, side: str, coin: str) -> bool:
-        allowed = self.margin_long if side == "long" else self.margin_short
-        if allowed == "*":
-            return True
-        return coin in (allowed or [])
+    max_requests_per_minute: int = 0      # every request (books + trades); 0 = no overall cap
+    trade_requests_per_minute: int = 30   # recent-trades calls (fills of our quotes)
+    max_quoted_markets: int | None = None  # None = mm.max_quoted_markets
 
 
 @dataclass(frozen=True)
-class StrategyConfig:
-    """Follower strategy: one local exchange per position (see opportunities.py / paper.py)."""
-    entry_min_net_pct: Decimal          # expected net % after the 2 fills (open + close)
-    lead_min_move_pct: Decimal          # international (leader) move needed, in %
-    lead_lookback_seconds: int          # ... over this many seconds
-    baseline_window_minutes: int        # rolling window of each exchange's usual premium
-    baseline_min_samples: int           # samples needed before the baseline is trusted
-    entry_confirm_ticks: int
-    max_open_positions: int
-    cooldown_minutes: int
-    stop_loss_pct_of_margin: Decimal
-    max_hold_minutes: int
-    depth_levels: int
-    enforce_margin_support: bool
-    max_book_spread_pct: Decimal = Decimal("1")
-    one_position_per_coin: bool = True  # False: a coin may be open on several exchanges at once
-    leader_reversal_exit_pct: Decimal = Decimal("0")  # close when the leader gives back this % of its entry move (0 = off)
+class MMConfig:
+    """Market making, one exchange and one coin at a time (see mm.py). No other exchange is used."""
+    order_size_tmn: Decimal             # Toman per quote
+    max_inventory_tmn: Decimal          # coin held per market, at cost
+    min_edge_pct: Decimal               # captured gap must be >= 2 maker fees + this
+    max_spread_pct: Decimal             # a wider book is treated as dead
+    min_trades_per_minute: Decimal      # the market's own trades: quiet markets are skipped
+    activity_window_minutes: int
+    imbalance_levels: int               # book levels per side for the imbalance
+    imbalance_pull: Decimal             # |imbalance| >= this: no quote on the side it runs against
+    max_quoted_markets: int             # per exchange (an exchange can set its own)
+    inventory_max_hold_minutes: int     # then sell at market (taker)
+    stop_loss_pct: Decimal              # unrealized loss, % of inventory cost: sell at market
+    depth_levels: int                   # book levels kept from each fetch
 
 
 @dataclass(frozen=True)
 class PaperConfig:
     starting_capital_tmn: Decimal
     capital_split: dict[str, Decimal]
-    leverage: Decimal
-    margin_per_trade_tmn: Decimal
-    maintenance_margin_rate: Decimal
-    fee_type: str
 
 
 @dataclass(frozen=True)
 class Settings:
     local_exchanges: list[str]
-    international_exchanges: list[str]
     coins: list[str]
-    quote_stablecoin: str
 
     fetch_interval_seconds: float
     stale_threshold_seconds: float
     http_timeout_seconds: float
     market_status_refresh_seconds: float
-    min_net_spread_pct: Decimal
     symbol_fallbacks: dict[str, list[str]]
     exchanges: dict[str, ExchangeConfig]
     paper: PaperConfig
-    strategy: StrategyConfig
+    mm: MMConfig
 
     database_url: str
     admin_username: str
@@ -109,16 +92,19 @@ class Settings:
     session_hours: int
     cookie_secure: str  # auto | true | false
     collector_enabled: bool
-    # USDT/TMN halts nightly by regulation: hold the last rate (see usdt.py).
-    usdt_freeze_minutes: float = 5
-    usdt_max_hold_hours: float = 16
 
     def exchange(self, name: str) -> ExchangeConfig:
         return self.exchanges.get(name) or ExchangeConfig(name=name)
 
-    def fee(self, name: str) -> Decimal:
-        ex = self.exchange(name)
-        return ex.maker_fee if self.paper.fee_type == "maker" else ex.taker_fee
+    def maker_fee(self, name: str) -> Decimal:
+        return self.exchange(name).maker_fee
+
+    def taker_fee(self, name: str) -> Decimal:
+        return self.exchange(name).taker_fee
+
+    def max_quoted(self, name: str) -> int:
+        own = self.exchange(name).max_quoted_markets
+        return own if own is not None else self.mm.max_quoted_markets
 
     def symbol_candidates(self, exchange: str, coin: str) -> list[str]:
         """Names to try for `coin` on `exchange`, in order."""
@@ -156,9 +142,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         cfg = yaml.safe_load(fh) or {}
 
     locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex,bitpin,tabdeal")
-    intls = _csv("INTERNATIONAL_EXCHANGES", "binance,okx,bybit")
     coins = [c.upper() for c in _csv("COINS", "BTC,ETH")]
-    stable = os.getenv("QUOTE_STABLECOIN", "USDT").strip().upper() or "USDT"
 
     exchanges: dict[str, ExchangeConfig] = {}
     for name, ex in (cfg.get("exchanges") or {}).items():
@@ -168,12 +152,11 @@ def load_settings(config_path: Path | None = None) -> Settings:
             name=name,
             maker_fee=D(fees.get("maker", 0)),
             taker_fee=D(fees.get("taker", 0)),
-            margin_long=ex.get("margin_long", "*"),
-            margin_short=ex.get("margin_short", "*"),
             symbol_map={str(k).upper(): str(v).upper() for k, v in (ex.get("symbol_map") or {}).items()},
             request_interval_seconds=float(ex.get("request_interval_seconds", 0) or 0),
             max_requests_per_minute=int(ex.get("max_requests_per_minute", 0) or 0),
-            max_hold_minutes=float(ex["max_hold_minutes"]) if ex.get("max_hold_minutes") is not None else None,
+            trade_requests_per_minute=int(ex.get("trade_requests_per_minute", 30) or 0),
+            max_quoted_markets=int(ex["max_quoted_markets"]) if ex.get("max_quoted_markets") is not None else None,
         )
     for name in locals_:
         if name not in exchanges:
@@ -188,32 +171,22 @@ def load_settings(config_path: Path | None = None) -> Settings:
     else:
         capital = D(p.get("starting_capital_tmn", 100_000_000))
         split = _capital_split(p.get("capital_split") or {}, locals_, capital)
-    paper = PaperConfig(
-        starting_capital_tmn=capital,
-        capital_split=split,
-        leverage=D(p.get("leverage", 10)),
-        margin_per_trade_tmn=D(p.get("margin_per_trade_tmn", 5_000_000)),
-        maintenance_margin_rate=D(p.get("maintenance_margin_rate", "0.005")),
-        fee_type=str(p.get("fee_type", "taker")),
-    )
+    paper = PaperConfig(starting_capital_tmn=capital, capital_split=split)
 
-    s = cfg.get("strategy") or {}
-    strategy = StrategyConfig(
-        entry_min_net_pct=D(s.get("entry_min_net_pct", "0.3")),
-        lead_min_move_pct=D(s.get("lead_min_move_pct", "0.5")),
-        lead_lookback_seconds=int(s.get("lead_lookback_seconds", 30)),
-        baseline_window_minutes=int(s.get("baseline_window_minutes", 60)),
-        baseline_min_samples=int(s.get("baseline_min_samples", 30)),
-        entry_confirm_ticks=int(s.get("entry_confirm_ticks", 1)),
-        max_open_positions=int(s.get("max_open_positions", 5)),
-        cooldown_minutes=int(s.get("cooldown_minutes", 5)),
-        stop_loss_pct_of_margin=D(s.get("stop_loss_pct_of_margin", 20)),
-        max_hold_minutes=int(s.get("max_hold_minutes", 5)),
-        depth_levels=int(s.get("depth_levels", 5)),
-        enforce_margin_support=bool(s.get("enforce_margin_support", True)),
-        max_book_spread_pct=D(s.get("max_book_spread_pct", "1")),
-        one_position_per_coin=bool(s.get("one_position_per_coin", True)),
-        leader_reversal_exit_pct=D(s.get("leader_reversal_exit_pct", 0)),
+    m = cfg.get("mm") or {}
+    mm = MMConfig(
+        order_size_tmn=D(m.get("order_size_tmn", 5_000_000)),
+        max_inventory_tmn=D(m.get("max_inventory_tmn", 15_000_000)),
+        min_edge_pct=D(m.get("min_edge_pct", "0.1")),
+        max_spread_pct=D(m.get("max_spread_pct", "3")),
+        min_trades_per_minute=D(m.get("min_trades_per_minute", "0.5")),
+        activity_window_minutes=int(m.get("activity_window_minutes", 10)),
+        imbalance_levels=int(m.get("imbalance_levels", 5)),
+        imbalance_pull=D(m.get("imbalance_pull", "0.6")),
+        max_quoted_markets=int(m.get("max_quoted_markets", 3)),
+        inventory_max_hold_minutes=int(m.get("inventory_max_hold_minutes", 30)),
+        stop_loss_pct=D(m.get("stop_loss_pct", "2")),
+        depth_levels=int(m.get("depth_levels", 20)),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")
@@ -225,23 +198,18 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     return Settings(
         local_exchanges=locals_,
-        international_exchanges=intls,
         coins=coins,
-        quote_stablecoin=stable,
         fetch_interval_seconds=float(cfg.get("fetch_interval_seconds", 10)),
         stale_threshold_seconds=float(cfg.get("stale_threshold_seconds", 15)),
         http_timeout_seconds=float(cfg.get("http_timeout_seconds", 8)),
         market_status_refresh_seconds=float(cfg.get("market_status_refresh_seconds", 300)),
-        usdt_freeze_minutes=float(cfg.get("usdt_freeze_minutes", 5)),
-        usdt_max_hold_hours=float(cfg.get("usdt_max_hold_hours", 16)),
-        min_net_spread_pct=D(cfg.get("min_net_spread_pct", 0)),
         symbol_fallbacks={
             str(k).upper(): [str(x).upper() for x in (v or [])]
             for k, v in (cfg.get("symbol_fallbacks") or {}).items()
         },
         exchanges=exchanges,
         paper=paper,
-        strategy=strategy,
+        mm=mm,
         database_url=database_url,
         admin_username=os.getenv("ADMIN_USERNAME", "admin"),
         admin_password=os.getenv("ADMIN_PASSWORD", "change-me"),

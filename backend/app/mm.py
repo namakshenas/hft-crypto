@@ -1,0 +1,565 @@
+"""Paper market making. Every market is ONE coin on ONE local exchange, run on its own.
+
+Only that market's own data is used: its order book and its own recent trades. There is no other
+exchange, no fair price and no comparison between exchanges.
+
+Every tick (10 s), per market:
+1. Fills of the quotes resting since the last tick. A resting bid at P is filled by the market's
+   NEW trades (not seen before the quote was placed) at a price <= P: someone sold at P or lower,
+   so our better-priced bid would have been hit first (the quote sits one step inside the best
+   bid, so no queue is ahead of it). Also filled in full if the book now shows an ask <= P (the
+   market traded through it). Asks mirror this (trades >= P, or a bid >= P). Fills pay the
+   maker fee at the quote's own price. Trades are matched by identity, not by timestamp, because
+   exchange clocks differ from ours by seconds.
+2. Inventory risk: held longer than `inventory_max_hold_minutes`, or an unrealized loss of
+   `stop_loss_pct` of its cost -> sell everything at market (walking the bids, taker fee).
+3. Cancel every quote and quote again from the current book:
+   - our bid = best bid + one price step, our ask = best ask - one price step;
+   - a market is eligible when that captured gap is >= 2 maker fees + `min_edge_pct`, its own
+     gap is <= `max_spread_pct`, and it trades >= `min_trades_per_minute`;
+   - per exchange the best `max_quoted_markets` (captured gap after fees x trades per minute)
+     get a bid; any market holding coin gets an ask to sell it, never below break-even (cost +
+     buy fees + the sell's maker fee): losing exits are left to step 2;
+   - the book's imbalance pulls a quote: sellers heavy (<= -imbalance_pull) -> no bid, buyers
+     heavy (>= +imbalance_pull) -> no ask;
+   - a quote is only placed on a market whose trades were fetched this tick, so the next tick
+     can tell which trades came after it.
+
+Spot only: it starts with Toman on each exchange and can only sell coin it has bought.
+"""
+from __future__ import annotations
+
+import logging
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
+from typing import Protocol
+
+from .adapters.base import Quote, Trade
+from .book import HUNDRED, ZERO, fill_for_qty, imbalance, price_step, spread_pct
+from .config import Settings
+
+log = logging.getLogger(__name__)
+
+SEEN_KEYS = 2000          # trade identities remembered per market
+FULL_LIST = 20            # a recent-trades list this long may not reach back to the window start
+
+
+@dataclass
+class Order:
+    side: str                 # buy | sell
+    price: Decimal
+    qty: Decimal              # remaining base quantity
+    placed_at: datetime
+
+
+@dataclass
+class Fill:
+    ts: datetime
+    exchange: str
+    symbol: str
+    side: str                 # buy | sell
+    price: Decimal
+    qty: Decimal
+    notional_tmn: Decimal
+    fee_tmn: Decimal
+    liquidity: str            # maker (a resting quote) | taker (a market exit)
+    reason: str               # quote | timeout | stop_loss
+    realized_tmn: Decimal     # sells: proceeds - cost - this fee - the buy fees of what was sold
+    inv_qty_after: Decimal
+    inv_cost_after: Decimal
+    id: int | None = None
+
+
+@dataclass
+class Market:
+    exchange: str
+    symbol: str
+    inv_qty: Decimal = ZERO
+    inv_cost: Decimal = ZERO          # Toman paid for the coin held (without fees)
+    inv_fees: Decimal = ZERO          # buy fees of the coin held (counted when it is sold)
+    inv_since: datetime | None = None
+    bid: Order | None = None
+    ask: Order | None = None
+    synced: bool = False              # trades fetched this tick: later trades are after our quotes
+    activity: Decimal | None = None   # its own trades per minute
+    activity_at: datetime | None = None
+    seen: set[str] = field(default_factory=set)
+    seen_order: deque = field(default_factory=lambda: deque(maxlen=SEEN_KEYS))
+    trades_error: str | None = None
+    # live view
+    book: dict | None = None
+    status: str = "waiting for data"
+    mark_price: Decimal | None = None
+    mark_value: Decimal | None = None
+    marked_at: datetime | None = None
+    stale: bool = False
+    fills: int = 0
+    realized_tmn: Decimal = ZERO
+    fees_tmn: Decimal = ZERO
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.exchange, self.symbol)
+
+    def remember(self, trades: list[Trade]) -> list[Trade]:
+        """Trades not seen before (all of them on the very first fetch), and remember them."""
+        new = [t for t in trades if t.key not in self.seen]
+        for t in new:
+            if len(self.seen_order) == self.seen_order.maxlen:
+                self.seen.discard(self.seen_order[0])
+            self.seen_order.append(t.key)
+            self.seen.add(t.key)
+        return new
+
+    @property
+    def unrealized(self) -> Decimal | None:
+        if self.inv_qty <= 0:
+            return ZERO
+        if self.mark_value is None:
+            return None
+        return self.mark_value - self.inv_cost - self.inv_fees
+
+
+@dataclass
+class Eval:
+    """What one market's own book allows right now."""
+    our_bid: Decimal | None = None
+    our_ask: Decimal | None = None
+    spread_pct: Decimal | None = None
+    captured_pct: Decimal | None = None
+    required_pct: Decimal | None = None
+    imbalance: Decimal | None = None
+    score: Decimal | None = None
+    eligible: bool = False
+    reason: str = ""
+
+
+class Store(Protocol):
+    async def insert_fill(self, fill: Fill) -> int: ...
+    async def load_fills(self) -> list[dict]: ...
+    async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
+                              fees: Decimal, inventory: Decimal) -> None: ...
+    async def reset(self) -> None: ...
+
+
+class MemoryStore:
+    """In-memory store (tests and DATABASE_URL=memory)."""
+
+    def __init__(self):
+        self.fills: list[dict] = []
+        self.snapshots: list[tuple] = []
+
+    async def insert_fill(self, fill: Fill) -> int:
+        fid = len(self.fills) + 1
+        self.fills.append({**asdict(fill), "id": fid})
+        return fid
+
+    async def load_fills(self) -> list[dict]:
+        return list(self.fills)
+
+    async def insert_snapshot(self, *row) -> None:
+        self.snapshots.append(row)
+
+    async def reset(self) -> None:
+        self.fills.clear()
+        self.snapshots.clear()
+
+
+class MarketMaker:
+    def __init__(self, settings: Settings, store: Store, exchanges: list[str]):
+        self.s = settings
+        self.store = store
+        self.exchanges = list(exchanges)
+        self._init_state()
+
+    def _init_state(self) -> None:
+        self.markets: dict[tuple[str, str], Market] = {
+            (ex, c): Market(ex, c) for ex in self.exchanges for c in self.s.coins
+        }
+        self.cash: dict[str, Decimal] = {ex: self.s.capital_for(ex) for ex in self.exchanges}
+        self.fees_paid = ZERO
+        self.realized = ZERO
+        self.fill_count = 0
+        self.sell_count = 0
+        self.winning_sells = 0
+        self.maker_fills = 0
+        self.first_fill_at: datetime | None = None
+        self.recent_fills: deque[dict] = deque(maxlen=200)
+        self.new_trades: list[Trade] = []          # this tick's new trades (stored by the collector)
+
+    @property
+    def starting_capital(self) -> Decimal:
+        return sum((self.s.capital_for(ex) for ex in self.exchanges), ZERO)
+
+    # ------------------------------------------------------------------ persistence
+    async def restore(self) -> None:
+        """Rebuild cash, inventory and totals by replaying the stored fills in order."""
+        rows = await self.store.load_fills()
+        for r in rows:
+            m = self.markets.get((r["exchange"], r["symbol"]))
+            if m is None:   # an exchange or coin no longer in .env: still count its cash and PnL
+                m = self.markets.setdefault((r["exchange"], r["symbol"]), Market(r["exchange"], r["symbol"]))
+                self.cash.setdefault(r["exchange"], ZERO)
+            self._book(m, r["side"], r["price"], r["qty"], r["fee_tmn"], r["liquidity"], r["ts"])
+            self.recent_fills.appendleft(r)
+        if rows:
+            log.info("Restored %d fills", len(rows))
+
+    async def reset(self) -> None:
+        await self.store.reset()
+        self._init_state()
+
+    # ------------------------------------------------------------------ accounting
+    def _book(self, m: Market, side: str, price: Decimal, qty: Decimal, fee: Decimal, liquidity: str,
+              ts: datetime) -> Decimal:
+        """Apply one fill to cash, inventory and totals. Returns the realized PnL (sells)."""
+        notional = price * qty
+        realized = ZERO
+        if side == "buy":
+            self.cash[m.exchange] = self.cash.get(m.exchange, ZERO) - notional - fee
+            if m.inv_qty <= 0:
+                m.inv_since = ts
+            m.inv_qty += qty
+            m.inv_cost += notional
+            m.inv_fees += fee
+        else:
+            frac = Decimal(1) if qty >= m.inv_qty else qty / m.inv_qty
+            cost_part, fee_part = m.inv_cost * frac, m.inv_fees * frac
+            realized = notional - cost_part - fee - fee_part
+            self.cash[m.exchange] = self.cash.get(m.exchange, ZERO) + notional - fee
+            m.inv_qty -= qty
+            m.inv_cost -= cost_part
+            m.inv_fees -= fee_part
+            if m.inv_qty <= 0:
+                m.inv_qty = m.inv_cost = m.inv_fees = ZERO
+                m.inv_since = None
+            self.sell_count += 1
+            self.winning_sells += realized > 0
+            self.realized += realized
+            m.realized_tmn += realized
+        self.fees_paid += fee
+        m.fees_tmn += fee
+        m.fills += 1
+        self.fill_count += 1
+        self.maker_fills += liquidity == "maker"
+        if self.first_fill_at is None or ts < self.first_fill_at:
+            self.first_fill_at = ts
+        return realized
+
+    async def _fill(self, m: Market, side: str, price: Decimal, qty: Decimal, liquidity: str, reason: str,
+                    now: datetime) -> dict:
+        fee_rate = self.s.maker_fee(m.exchange) if liquidity == "maker" else self.s.taker_fee(m.exchange)
+        fee = price * qty * fee_rate
+        realized = self._book(m, side, price, qty, fee, liquidity, now)
+        fill = Fill(ts=now, exchange=m.exchange, symbol=m.symbol, side=side, price=price, qty=qty,
+                    notional_tmn=price * qty, fee_tmn=fee, liquidity=liquidity, reason=reason,
+                    realized_tmn=realized, inv_qty_after=m.inv_qty, inv_cost_after=m.inv_cost)
+        try:
+            fill.id = await self.store.insert_fill(fill)
+        except Exception:
+            log.exception("Fill not saved (kept in memory): %s %s %s", m.exchange, m.symbol, side)
+        row = asdict(fill)
+        self.recent_fills.appendleft(row)
+        return row
+
+    # ------------------------------------------------------------------ evaluation
+    def evaluate(self, m: Market, q: Quote | None) -> Eval:
+        mm = self.s.mm
+        e = Eval()
+        if q is None:
+            e.reason = "no fresh order book"
+            return e
+        e.spread_pct = spread_pct(q)
+        e.imbalance = imbalance(q, mm.imbalance_levels)
+        step = price_step(q)
+        b, a = q.bid + step, q.ask - step
+        e.required_pct = 2 * self.s.maker_fee(m.exchange) * HUNDRED + mm.min_edge_pct
+        if b >= a:
+            e.reason = "no room inside the best bid and ask"
+            return e
+        e.our_bid, e.our_ask = b, a
+        e.captured_pct = (a - b) / q.mid * HUNDRED
+        if e.spread_pct > mm.max_spread_pct:
+            e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
+        elif e.captured_pct < e.required_pct:
+            e.reason = "gap too narrow for 2 maker fees + edge"
+        elif m.activity is None:
+            e.reason = "trade activity not measured yet"
+        elif m.activity < mm.min_trades_per_minute:
+            e.reason = f"quiet: {m.activity:.2f} trades/min"
+        else:
+            e.eligible = True
+            e.score = (e.captured_pct - 2 * self.s.maker_fee(m.exchange) * HUNDRED) * m.activity
+        return e
+
+    def _ranked(self, ex: str, books: dict[tuple[str, str], Quote]) -> list[Market]:
+        """Eligible markets of one exchange, best score first."""
+        scored = []
+        for c in self.s.coins:
+            m = self.markets[(ex, c)]
+            e = self.evaluate(m, books.get(m.key))
+            if e.eligible:
+                scored.append((e.score, m))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [m for _, m in scored]
+
+    def priority_symbols(self, ex: str) -> tuple[str, ...]:
+        """Coins of `ex` that must have a fresh book this tick: quoted or holding coin."""
+        return tuple(m.symbol for (e, _), m in self.markets.items()
+                     if e == ex and (m.bid or m.ask or m.inv_qty > 0))
+
+    def trade_requests(self, books: dict[tuple[str, str], Quote], now: datetime) -> dict[str, list[str]]:
+        """Per exchange, the coins whose recent trades to fetch this tick, most needed first:
+        markets with quotes out or coin held, then the best new candidates, then one market whose
+        trade activity is unknown or oldest (so every market gets measured in turn)."""
+        out: dict[str, list[str]] = {}
+        for ex in self.exchanges:
+            first = list(self.priority_symbols(ex))
+            slots = max(0, self.s.max_quoted(ex) - sum(1 for c in first if self.markets[(ex, c)].bid))
+            cands = [m.symbol for m in self._ranked(ex, books) if m.symbol not in first][:slots]
+            scan = [m for c in self.s.coins
+                    if (m := self.markets[(ex, c)]).symbol not in first + cands and m.key in books
+                    and (e := self.evaluate(m, books[m.key])).our_bid is not None
+                    and e.spread_pct <= self.s.mm.max_spread_pct and e.captured_pct >= e.required_pct]
+            scan.sort(key=lambda m: (m.activity_at is not None, m.activity_at or now))
+            out[ex] = first + cands + [m.symbol for m in scan[:1]]
+        return out
+
+    def _measure_activity(self, m: Market, trades: list[Trade], now: datetime) -> None:
+        window = timedelta(minutes=self.s.mm.activity_window_minutes)
+        times = [t.ts for t in trades if t.ts is not None]
+        start = now - window
+        if len(trades) >= FULL_LIST and times and min(times) > start:
+            start = min(times)                      # the list is cut short: rate over what it covers
+        minutes = max(Decimal(1), Decimal(str((now - start).total_seconds())) / 60)
+        count = sum(1 for t in times if t >= start)
+        m.activity = Decimal(count) / minutes
+        m.activity_at = now
+
+    # ------------------------------------------------------------------ tick
+    async def on_tick(self, books: dict[tuple[str, str], Quote], trades: dict[tuple[str, str], list[Trade]],
+                      now: datetime, errors: dict[tuple[str, str], str] | None = None) -> list[dict]:
+        """`books`: fresh quotes only. `trades`: recent trades fetched this tick (missing = not
+        fetched). `errors`: markets whose trades call failed. Returns fill events."""
+        errors = errors or {}
+        events: list[dict] = []
+        self.new_trades = []
+        mm = self.s.mm
+
+        for m in self.markets.values():
+            q = books.get(m.key)
+            got = trades.get(m.key)
+            m.trades_error = errors.get(m.key)
+            new: list[Trade] = []
+            if got is not None:
+                first_fetch = not m.seen
+                new = m.remember(got)
+                if not first_fetch:
+                    self.new_trades.extend(new)
+                self._measure_activity(m, got, now)
+            # 1. fills of the quotes placed last tick (placed only right after a trades fetch)
+            if m.bid is not None:
+                o = m.bid
+                traded = sum((t.qty for t in new if t.price <= o.price), ZERO)
+                qty = o.qty if (q is not None and q.ask <= o.price) else min(o.qty, traded)
+                if qty > 0:
+                    events.append(await self._fill(m, "buy", o.price, qty, "maker", "quote", now))
+            if m.ask is not None:
+                o = m.ask
+                traded = sum((t.qty for t in new if t.price >= o.price), ZERO)
+                qty = o.qty if (q is not None and q.bid >= o.price) else min(o.qty, traded)
+                qty = min(qty, m.inv_qty)
+                if qty > 0:
+                    events.append(await self._fill(m, "sell", o.price, qty, "maker", "quote", now))
+            m.bid = m.ask = None
+            m.synced = got is not None
+
+            # mark the inventory at what selling it now would bring (walking the bids, taker fee)
+            if q is not None:
+                m.book = {"bid": q.bid, "ask": q.ask, "ts": q.ts}
+                m.stale = False
+                if m.inv_qty > 0:
+                    m.mark_price = fill_for_qty(q.bid_levels, m.inv_qty, q.bid)
+                    m.mark_value = m.mark_price * m.inv_qty * (1 - self.s.taker_fee(m.exchange))
+                    m.marked_at = now
+            elif m.inv_qty > 0:
+                m.stale = True                      # keep the last mark; no decisions on it
+
+            # 2. inventory risk: sell at market
+            if q is not None and m.inv_qty > 0:
+                held = now - m.inv_since if m.inv_since else timedelta(0)
+                reason = None
+                if held >= timedelta(minutes=mm.inventory_max_hold_minutes):
+                    reason = "timeout"
+                elif m.unrealized is not None and m.unrealized <= -(m.inv_cost * mm.stop_loss_pct / HUNDRED):
+                    reason = "stop_loss"
+                if reason:
+                    events.append(await self._fill(m, "sell", m.mark_price, m.inv_qty, "taker", reason, now))
+                    m.mark_value = m.mark_price = None
+
+        # 3. quote again
+        for ex in self.exchanges:
+            selected = {m.symbol for m in self._ranked(ex, books)[: self.s.max_quoted(ex)]}
+            for c in self.s.coins:
+                m = self.markets[(ex, c)]
+                self._quote(m, books.get(m.key), m.symbol in selected, now)
+
+        await self._snapshot(now)
+        return events
+
+    def break_even(self, m: Market, step: Decimal) -> Decimal:
+        """Lowest ask whose proceeds after the maker fee cover the coin's cost and its buy fees,
+        rounded up to the price step."""
+        p = (m.inv_cost + m.inv_fees) / (m.inv_qty * (1 - self.s.maker_fee(m.exchange)))
+        return (p / step).to_integral_value(ROUND_CEILING) * step
+
+    def _quote(self, m: Market, q: Quote | None, selected: bool, now: datetime) -> None:
+        mm = self.s.mm
+        e = self.evaluate(m, q)
+        if q is None:
+            m.status = "selling: no fresh book" if m.inv_qty > 0 else e.reason
+            return
+        if not m.synced:   # no trades call this tick: a quote's fills couldn't be told apart
+            if m.trades_error:
+                m.status = f"trades call failed: {m.trades_error}"
+            elif m.inv_qty > 0:
+                m.status = "holding: no trades call this tick (request budget)"
+            else:
+                m.status = e.reason if not e.eligible else "eligible, not in the top markets"
+            return
+        notes = []
+        pull_bid = e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
+        pull_ask = e.imbalance is not None and e.imbalance >= mm.imbalance_pull
+        # bid
+        if selected and e.eligible:
+            room = mm.max_inventory_tmn - m.inv_cost
+            spend = min(mm.order_size_tmn, room)
+            if pull_bid:
+                notes.append("bid pulled: sellers heavy")
+            elif spend < mm.order_size_tmn / 2:
+                notes.append("inventory full")
+            elif self.cash.get(m.exchange, ZERO) < spend * (1 + self.s.maker_fee(m.exchange)):
+                notes.append("no free Toman")
+            else:
+                m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
+        # ask: sell what we hold, one step inside the best ask (join it when there's no room), but
+        # never below break-even: a resting quote doesn't lock in a loss. Losing exits are left to
+        # the timeout and the stop loss (at market, taker fee).
+        if m.inv_qty > 0:
+            price = e.our_ask if e.our_ask is not None and e.our_ask > q.bid else q.ask
+            floor = self.break_even(m, price_step(q))
+            if price < floor:
+                price = floor
+                notes.append("ask held at break-even")
+            if pull_ask:
+                notes.append("ask pulled: buyers heavy")
+            else:
+                size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price
+                m.ask = Order("sell", price, size, now)
+        if m.bid and m.ask:
+            m.status = "quoting both sides"
+        elif m.bid:
+            m.status = "bidding"
+        elif m.ask:
+            m.status = "selling inventory"
+        elif notes:
+            m.status = "; ".join(notes)
+        elif e.eligible:
+            m.status = "eligible, not in the top markets"
+        else:
+            m.status = e.reason
+        if notes and (m.bid or m.ask):
+            m.status += " (" + "; ".join(notes) + ")"
+
+    # ------------------------------------------------------------------ totals and views
+    def inventory_value(self) -> Decimal:
+        return sum((m.mark_value if m.mark_value is not None else m.inv_cost
+                    for m in self.markets.values() if m.inv_qty > 0), ZERO)
+
+    def totals(self, now: datetime) -> dict:
+        unrealized = sum((m.unrealized or ZERO for m in self.markets.values()), ZERO)
+        inv_cost = sum((m.inv_cost for m in self.markets.values()), ZERO)
+        cash = sum(self.cash.values(), ZERO)
+        equity = cash + self.inventory_value()
+        days = None
+        if self.first_fill_at is not None:
+            days = max(Decimal("0.0417"), Decimal(str((now - self.first_fill_at).total_seconds() / 86400)))
+        return {
+            "starting_capital": self.starting_capital,
+            "equity": equity,
+            "cash": cash,
+            "realized_pnl": self.realized,
+            "unrealized_pnl": unrealized,
+            "fees_paid": self.fees_paid,
+            "inventory_cost": inv_cost,
+            "inventory_value": self.inventory_value(),
+            "fills": self.fill_count,
+            "maker_share_pct": (Decimal(self.maker_fills) / self.fill_count * HUNDRED) if self.fill_count else None,
+            "sells": self.sell_count,
+            "win_rate_pct": (Decimal(self.winning_sells) / self.sell_count * HUNDRED) if self.sell_count else None,
+            "fills_per_day": (Decimal(self.fill_count) / days) if days else None,
+            "quoting": sum(1 for m in self.markets.values() if m.bid or m.ask),
+        }
+
+    def exchange_balances(self) -> dict[str, dict]:
+        out = {}
+        for ex in self.exchanges:
+            ms = [m for m in self.markets.values() if m.exchange == ex]
+            value = sum((m.mark_value if m.mark_value is not None else m.inv_cost for m in ms if m.inv_qty > 0), ZERO)
+            out[ex] = {
+                "allocation": self.s.capital_for(ex),
+                "cash": self.cash.get(ex, ZERO),
+                "inventory_cost": sum((m.inv_cost for m in ms), ZERO),
+                "inventory_value": value,
+                "equity": self.cash.get(ex, ZERO) + value,
+                "realized": sum((m.realized_tmn for m in ms), ZERO),
+                "fees": sum((m.fees_tmn for m in ms), ZERO),
+                "fills": sum(m.fills for m in ms),
+            }
+        return out
+
+    def markets_view(self, books: dict[tuple[str, str], Quote]) -> list[dict]:
+        rows = []
+        for m in self.markets.values():
+            if m.exchange not in self.exchanges or m.symbol not in self.s.coins:
+                continue
+            e = self.evaluate(m, books.get(m.key))
+            rows.append({
+                "exchange": m.exchange, "symbol": m.symbol,
+                "bid": m.book["bid"] if m.book else None, "ask": m.book["ask"] if m.book else None,
+                "fresh": m.key in books,
+                "spread_pct": e.spread_pct, "captured_pct": e.captured_pct, "required_pct": e.required_pct,
+                "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
+                "eligible": e.eligible, "score": e.score,
+                "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
+                "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,
+                "inv_qty": m.inv_qty, "inv_cost": m.inv_cost, "status": m.status,
+                "fills": m.fills, "realized": m.realized_tmn,
+            })
+        return rows
+
+    def inventory_view(self, now: datetime) -> list[dict]:
+        out = []
+        for m in self.markets.values():
+            if m.inv_qty <= 0:
+                continue
+            u = m.unrealized
+            out.append({
+                "exchange": m.exchange, "symbol": m.symbol, "qty": m.inv_qty, "cost": m.inv_cost,
+                "avg_price": m.inv_cost / m.inv_qty, "buy_fees": m.inv_fees,
+                "mark_price": m.mark_price, "mark_value": m.mark_value, "unrealized": u,
+                "unrealized_pct": (u / m.inv_cost * HUNDRED) if u is not None and m.inv_cost > 0 else None,
+                "since": m.inv_since, "held_seconds": (now - m.inv_since).total_seconds() if m.inv_since else None,
+                "stale": m.stale, "ask": m.ask.price if m.ask else None, "status": m.status,
+            })
+        return out
+
+    async def _snapshot(self, now: datetime) -> None:
+        t = self.totals(now)
+        try:
+            await self.store.insert_snapshot(now, t["equity"], t["realized_pnl"], t["unrealized_pnl"],
+                                             t["fees_paid"], t["inventory_cost"])
+        except Exception as exc:
+            log.warning("Equity snapshot not saved: %s", exc)

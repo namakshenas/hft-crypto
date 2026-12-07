@@ -11,13 +11,13 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .adapters import available_international_exchanges, available_local_exchanges
+from .adapters import available_local_exchanges
 from .auth import (COOKIE_NAME, RateLimiter, SessionGuard, check_credentials, client_ip, is_https,
                    random_secret, sign_token, verify_token)
 from .collector import Collector, Hub, dumps, to_jsonable
 from .config import load_settings
 from .db import Database
-from .opportunities import fee_report
+from .book import HUNDRED
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,27 +43,30 @@ login_global_limiter = RateLimiter(limit=20, window=60)
 require_session = SessionGuard(lambda: SESSION_SECRET)
 
 
+def fee_report(s, exchanges: list[str]) -> list[dict]:
+    """Per exchange: a round trip of two maker fills (buy + sell), and the captured gap a market
+    needs before it is quoted (round trip + min_edge_pct)."""
+    rows = []
+    for ex in exchanges:
+        rt = 2 * s.maker_fee(ex) * HUNDRED
+        rows.append({"exchange": ex, "round_trip_fee_pct": rt, "gap_needed_pct": rt + s.mm.min_edge_pct,
+                     "taker_fee_pct": s.taker_fee(ex) * HUNDRED})
+    return rows
+
+
 def validate_fees() -> None:
-    """Startup check: the entry threshold is a NET result, after the 2 fills of each trade."""
-    st = settings.strategy
+    """Startup check: quotes only go out when the captured gap pays both maker fills."""
     locals_ = available_local_exchanges(settings)
-    rows = fee_report(settings, locals_)
-    if not rows:
-        return
-    worst = max(rows, key=lambda r: r["round_trip_fee_pct"])
     for name in locals_:
-        if settings.fee(name) <= 0:
-            log.warning("Fee check: %s has a %s fee of 0; verify config.yaml", name, settings.paper.fee_type)
-    if st.entry_min_net_pct <= 0:
-        log.warning("Fee check: entry_min_net_pct=%s is not above zero: trades would not cover fees",
-                    st.entry_min_net_pct)
-    log.info(
-        "Fee check: entry needs an expected NET result >= %s%% after 2 %s fills (open + close on one "
-        "exchange, on leveraged notional). Dearest exchange %s pays %s%% round trip, so the lag it must "
-        "make up (at its own bid/ask) is >= %s%%.",
-        st.entry_min_net_pct, settings.paper.fee_type, worst["exchange"], worst["round_trip_fee_pct"],
-        worst["gross_needed_pct"],
-    )
+        if settings.maker_fee(name) <= 0:
+            log.warning("Fee check: %s has a maker fee of 0; verify config.yaml", name)
+    if settings.mm.min_edge_pct <= 0:
+        log.warning("Fee check: mm.min_edge_pct=%s: quotes would not earn anything after fees",
+                    settings.mm.min_edge_pct)
+    for r in fee_report(settings, locals_):
+        log.info("Fee check: %s quotes a market only when the gap inside its book is >= %s%% "
+                 "(2 maker fills = %s%% + edge %s%%)", r["exchange"], r["gap_needed_pct"],
+                 r["round_trip_fee_pct"], settings.mm.min_edge_pct)
 
 
 @asynccontextmanager
@@ -86,7 +89,7 @@ async def lifespan(app: FastAPI):
             await db.close()
 
 
-app = FastAPI(title="Arbitrage monitor", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Market maker (paper)", version="2.0.0", lifespan=lifespan)
 
 
 def collector() -> Collector:
@@ -155,46 +158,33 @@ private = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
 async def meta():
     c = collector()
     s = settings
-    st, p = s.strategy, s.paper
+    names = c.local_names or available_local_exchanges(s)
     return json_response({
-        "local_exchanges": c.local_names or available_local_exchanges(s),
-        "international_exchanges": c.intl_names or available_international_exchanges(s),
+        "local_exchanges": names,
         "coins": s.coins,
-        "quote_stablecoin": s.quote_stablecoin,
         "fetch_interval_seconds": s.fetch_interval_seconds,
         "stale_threshold_seconds": s.stale_threshold_seconds,
-        "usdt_freeze_minutes": s.usdt_freeze_minutes, "usdt_max_hold_hours": s.usdt_max_hold_hours,
-        "min_net_spread_pct": s.min_net_spread_pct,
-        "fees": {ex: {"maker": s.exchange(ex).maker_fee, "taker": s.exchange(ex).taker_fee}
-                 for ex in c.local_names},
-        "fee_type": p.fee_type,
-        "fee_report": fee_report(s, c.local_names),
         "symbol_fallbacks": s.symbol_fallbacks,
+        "fee_report": fee_report(s, names),
         # Per local exchange, for the read-only Settings page.
         "exchanges": {ex: {
-            "margin_long": s.exchange(ex).margin_long, "margin_short": s.exchange(ex).margin_short,
+            "maker_fee": s.maker_fee(ex), "taker_fee": s.taker_fee(ex),
             "symbol_map": s.exchange(ex).symbol_map,
             "max_requests_per_minute": s.exchange(ex).max_requests_per_minute,
-            # Timeout in effect on this exchange; own_max_hold = set under exchanges.<ex> (not the default).
-            "max_hold_minutes": (s.exchange(ex).max_hold_minutes
-                                 if s.exchange(ex).max_hold_minutes is not None else st.max_hold_minutes),
-            "own_max_hold": s.exchange(ex).max_hold_minutes is not None,
-        } for ex in c.local_names},
-        "paper": {
-            "starting_capital_tmn": p.starting_capital_tmn, "capital_split": p.capital_split,
-            "leverage": p.leverage, "margin_per_trade_tmn": p.margin_per_trade_tmn,
-            "maintenance_margin_rate": p.maintenance_margin_rate,
-        },
-        "strategy": {
-            "entry_min_net_pct": st.entry_min_net_pct, "lead_min_move_pct": st.lead_min_move_pct,
-            "lead_lookback_seconds": st.lead_lookback_seconds,
-            "baseline_window_minutes": st.baseline_window_minutes, "entry_confirm_ticks": st.entry_confirm_ticks,
-            "max_open_positions": st.max_open_positions, "cooldown_minutes": st.cooldown_minutes,
-            "stop_loss_pct_of_margin": st.stop_loss_pct_of_margin, "max_hold_minutes": st.max_hold_minutes,
-            "max_book_spread_pct": st.max_book_spread_pct, "one_position_per_coin": st.one_position_per_coin,
-            "baseline_min_samples": st.baseline_min_samples, "depth_levels": st.depth_levels,
-            "enforce_margin_support": st.enforce_margin_support,
-            "leader_reversal_exit_pct": st.leader_reversal_exit_pct,
+            "trade_requests_per_minute": s.exchange(ex).trade_requests_per_minute,
+            "max_quoted_markets": s.max_quoted(ex),
+            "own_max_quoted": s.exchange(ex).max_quoted_markets is not None,
+        } for ex in names},
+        "paper": {"starting_capital_tmn": s.paper.starting_capital_tmn, "capital_split": s.paper.capital_split},
+        "mm": {
+            "order_size_tmn": s.mm.order_size_tmn, "max_inventory_tmn": s.mm.max_inventory_tmn,
+            "min_edge_pct": s.mm.min_edge_pct, "max_spread_pct": s.mm.max_spread_pct,
+            "min_trades_per_minute": s.mm.min_trades_per_minute,
+            "activity_window_minutes": s.mm.activity_window_minutes,
+            "imbalance_levels": s.mm.imbalance_levels, "imbalance_pull": s.mm.imbalance_pull,
+            "max_quoted_markets": s.mm.max_quoted_markets,
+            "inventory_max_hold_minutes": s.mm.inventory_max_hold_minutes,
+            "stop_loss_pct": s.mm.stop_loss_pct, "depth_levels": s.mm.depth_levels,
         },
     })
 
@@ -210,9 +200,9 @@ async def prices():
     return json_response(collector().prices_view())
 
 
-@private.get("/opportunities")
-async def opportunities():
-    return json_response(collector().opportunities_view())
+@private.get("/markets")
+async def markets():
+    return json_response(collector().markets_view())
 
 
 @private.get("/portfolio")
@@ -241,7 +231,7 @@ async def status():
 
 @private.get("/stream")
 async def stream(request: Request, session: dict = Depends(require_session)):
-    """Server-Sent Events: `snapshot` every tick, `trade` when a position opens/closes."""
+    """Server-Sent Events: `snapshot` every tick, `fill` on every paper fill."""
     c = collector()
     expires = int(session["exp"])
     q = hub.subscribe()

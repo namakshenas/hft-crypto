@@ -22,8 +22,8 @@ TMN = "TMN"
 @dataclass(frozen=True)
 class Quote:
     exchange: str
-    symbol: str          # canonical coin from .env (e.g. GRAM), or the stablecoin (USDT)
-    quote_ccy: str       # TMN for locals, USDT for internationals
+    symbol: str          # canonical coin from .env (e.g. GRAM)
+    quote_ccy: str       # TMN (every market is a Toman market)
     bid: Decimal         # best bid (we sell here)
     ask: Decimal         # best ask (we buy here)
     bid_qty: Decimal | None   # quantity at the best bid
@@ -39,6 +39,17 @@ class Quote:
     @property
     def mid(self) -> Decimal:
         return (self.bid + self.ask) / 2
+
+
+@dataclass(frozen=True)
+class Trade:
+    """One trade from an exchange's public recent-trades list, in Toman."""
+    exchange: str
+    symbol: str
+    price: Decimal
+    qty: Decimal              # base quantity
+    ts: datetime | None       # exchange time (its clock may differ from ours by seconds)
+    key: str                  # stable identity, to tell new trades from ones already seen
 
 
 def now_utc() -> datetime:
@@ -115,10 +126,13 @@ def quote_from_book(
     )
 
 
-class BaseAdapter:
-    """One adapter per exchange. `fetch` returns normalized quotes for the coins it can find."""
+class RateLimited(RuntimeError):
+    """The exchange asked us to back off; no request is sent until the back-off has passed."""
 
-    kind: str = "local"          # local | international
+
+class BaseAdapter:
+    """One adapter per local exchange: order books (`fetch`) and recent trades (`fetch_trades`)."""
+
     quote_ccy: str = TMN
 
     def __init__(self, name: str, settings: Settings, client: httpx.AsyncClient):
@@ -128,14 +142,16 @@ class BaseAdapter:
         self._status_loaded_at = 0.0
         # Exchange-native symbols that are listed / tradable. None = unknown (try everything).
         self.tradable: set[str] | None = None
-        self.request_interval = settings.exchange(name).request_interval_seconds
+        cfg = settings.exchange(name)
+        self.request_interval = cfg.request_interval_seconds
         self._pace_lock = asyncio.Lock()
         self._next_request_at = 0.0
-        self.max_rpm = settings.exchange(name).max_requests_per_minute
-        self._recent_requests: deque[float] = deque()   # monotonic start times, last 60 s
-        self._last_fetched: dict[str, float] = {}         # coin -> monotonic time of its last good fetch
-        # Is the stablecoin market (USDT/TMN) open in this exchange's own list? None = unknown.
-        self.stable_listed: bool | None = None
+        self.max_rpm = cfg.max_requests_per_minute
+        self.trade_rpm = cfg.trade_requests_per_minute
+        self._recent_requests: deque[float] = deque()   # monotonic start times (every request)
+        self._recent_trade_requests: deque[float] = deque()
+        self._last_fetched: dict[str, float] = {}         # coin -> monotonic time of its last good book
+        self.native: dict[str, str] = {}                  # coin -> native symbol last resolved
 
     async def maybe_refresh_status(self) -> None:
         """Refresh the list of open markets every `market_status_refresh_seconds`."""
@@ -152,77 +168,135 @@ class BaseAdapter:
         return None
 
     def resolve(self, coin: str, native: callable, available: set[str] | dict | None = None) -> str | None:
-        """First candidate name for `coin` whose native symbol is available.
-
-        The stablecoin (USDT/TMN) is fetched even when the market list calls it closed: it halts
-        nightly by regulation but is only a conversion rate (see usdt.py). Whether the list shows
-        it open is kept in `stable_listed` for the "halted" tag."""
-        if coin == self.settings.quote_stablecoin:
-            cands = [native(c) for c in self.settings.symbol_candidates(self.name, coin)]
-            self.stable_listed = None if self.tradable is None else any(s in self.tradable for s in cands)
-            pool = available
-        else:
-            pool = available if available is not None else self.tradable
+        """First candidate name for `coin` whose native symbol is listed (and open)."""
+        pool = available if available is not None else self.tradable
         for cand in self.settings.symbol_candidates(self.name, coin):
             sym = native(cand)
             if pool is None or sym in pool:
+                self.native[coin] = sym
                 return sym
         return None
 
     async def _pace(self) -> None:
-        """Space request starts by `request_interval_seconds`, and wait out any Retry-After back-off."""
-        if self.request_interval <= 0 and self._next_request_at <= time.monotonic():
+        """Space request starts by `request_interval_seconds`, and honour a back-off."""
+        wait = self._next_request_at - time.monotonic()
+        if wait > 3:
+            raise RateLimited(f"{self.name}: backing off for {wait:.0f} s more (rate limit)")
+        if self.request_interval <= 0 and wait <= 0:
             return
         async with self._pace_lock:
             wait = self._next_request_at - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
-            self._next_request_at = time.monotonic() + self.request_interval
+            self._next_request_at = max(self._next_request_at, time.monotonic() + self.request_interval)
+
+    def _window(self) -> float:
+        # A minute minus half a tick, so the requests of the tick one minute ago have already
+        # left it (with a full 60 s window they sit on the edge and starve this tick).
+        return 60 - self.settings.fetch_interval_seconds / 2
+
+    @staticmethod
+    def _prune(dq: deque[float], window: float) -> None:
+        now = time.monotonic()
+        while dq and now - dq[0] >= window:
+            dq.popleft()
+
+    def _per_tick(self, rpm: int) -> int:
+        return max(1, int(rpm * self.settings.fetch_interval_seconds / 60))
 
     def request_budget(self) -> int | None:
-        """Requests this tick may make under `max_requests_per_minute` (None = unlimited).
+        """Requests (of any kind) this tick may make under `max_requests_per_minute` (None = no cap).
 
-        Capped per tick (an even share of the minute) and by what is left in the window. The
-        window is a minute minus half a tick, so the requests of the tick one minute ago have
-        already left it (with a full 60 s window they sit on the edge and starve this tick).
-        """
+        Capped per tick (an even share of the minute) and by what is left in the window."""
         if self.max_rpm <= 0:
             return None
-        interval = self.settings.fetch_interval_seconds
-        window = 60 - interval / 2
-        now = time.monotonic()
-        while self._recent_requests and now - self._recent_requests[0] >= window:
-            self._recent_requests.popleft()
-        per_tick = max(1, int(self.max_rpm * interval / 60))
-        return max(0, min(per_tick, self.max_rpm - len(self._recent_requests)))
+        self._prune(self._recent_requests, self._window())
+        return max(0, min(self._per_tick(self.max_rpm), self.max_rpm - len(self._recent_requests)))
 
-    def due_first(self, coins: list[str], budget: int | None) -> list[str]:
-        """With a budget, the `budget` coins fetched longest ago (never-fetched first)."""
+    def trade_budget(self) -> int:
+        """Recent-trades calls this tick may make (`trade_requests_per_minute`, and the overall cap)."""
+        if self.trade_rpm <= 0:
+            return 0
+        self._prune(self._recent_trade_requests, self._window())
+        n = max(0, min(self._per_tick(self.trade_rpm), self.trade_rpm - len(self._recent_trade_requests)))
+        overall = self.request_budget()
+        return n if overall is None else min(n, overall)
+
+    def due_first(self, coins: list[str], budget: int | None, priority: tuple[str, ...] | list[str] = ()) -> list[str]:
+        """With a budget: the `priority` coins first, then the ones fetched longest ago."""
         if budget is None:
             return coins
-        return sorted(coins, key=lambda c: self._last_fetched.get(c, 0.0))[:budget]
+        first = [c for c in priority if c in coins]
+        rest = sorted((c for c in coins if c not in first), key=lambda c: self._last_fetched.get(c, 0.0))
+        return (first + rest)[:budget]
 
     def mark_fetched(self, coin: str) -> None:
         self._last_fetched[coin] = time.monotonic()
 
-    async def get_json(self, url: str, **params: Any) -> Any:
+    def _back_off(self, resp: httpx.Response) -> float:
+        """Seconds to wait from a 429: Retry-After, or Nobitex's JSON `backOff`."""
+        delay = None
+        try:
+            delay = float(resp.headers.get("retry-after"))
+        except (TypeError, ValueError):
+            pass
+        if delay is None:
+            try:
+                delay = float((resp.json() or {}).get("backOff"))
+            except Exception:
+                delay = None
+        return max(1.0, min(delay if delay is not None else 1.0, 120.0))
+
+    async def get_json(self, url: str, *, trades: bool = False, **params: Any) -> Any:
         for attempt in range(2):
             await self._pace()
             self._recent_requests.append(time.monotonic())
+            if trades:
+                self._recent_trade_requests.append(time.monotonic())
             resp = await self.client.get(url, params=params or None)
-            if resp.status_code == 429 and attempt == 0:
-                # Honour Retry-After (capped), push back every queued request too, then retry once.
-                try:
-                    delay = min(float(resp.headers.get("retry-after", 1)), 3.0)
-                except ValueError:
-                    delay = 1.0
+            if resp.status_code == 429:
+                # Push back every queued request; retry once only if the wait is short.
+                delay = self._back_off(resp)
                 self._next_request_at = max(self._next_request_at, time.monotonic() + delay)
-                continue
+                if attempt == 0 and delay <= 3:
+                    continue
+                raise RateLimited(f"{self.name}: HTTP 429, backing off {delay:.0f} s")
             resp.raise_for_status()
             return resp.json()
 
-    async def fetch(self, symbols: list[str]) -> list[Quote]:
+    async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
+        """Order books. `priority`: coins that must be fresh this tick (quoted / held); `reserve`:
+        requests to leave for recent-trades calls under an overall cap."""
+        raise NotImplementedError
+
+    async def fetch_trades(self, coin: str) -> list[Trade]:
+        """The exchange's latest trades of `coin` (one request), newest or oldest first."""
         raise NotImplementedError
 
     async def close(self) -> None:
         pass
+
+
+def make_trades(exchange: str, symbol: str, rows: Iterable[tuple[Any, Any, datetime | None, str]],
+                price_divisor: Decimal = Decimal("1")) -> list[Trade]:
+    """Trades from (price, qty, exchange time, raw key) rows. Bad rows are skipped. Identical raw
+    keys (same time, price and size) get a running number, so both count and stay stable."""
+    out: list[Trade] = []
+    seen: dict[str, int] = {}
+    for price, qty, ts, raw in rows:
+        p, q = to_dec(price), to_dec(qty)
+        if p is None or q is None or p <= 0 or q <= 0:
+            continue
+        n = seen.get(raw, 0)
+        seen[raw] = n + 1
+        out.append(Trade(exchange=exchange, symbol=symbol, price=p / price_divisor, qty=q, ts=ts,
+                         key=f"{raw}#{n}" if n else raw))
+    return out
+
+
+def iso_to_dt(value: Any) -> datetime | None:
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)

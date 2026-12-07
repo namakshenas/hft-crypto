@@ -2,8 +2,8 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { Meta, Position, Snapshot } from "@/lib/types";
-import { pct, titleCase, toman } from "@/lib/format";
+import type { Fill, Meta, Snapshot } from "@/lib/types";
+import { price, titleCase, toman } from "@/lib/format";
 
 type Conn = "connecting" | "live" | "reconnecting";
 
@@ -33,19 +33,14 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   return res.json() as Promise<T>;
 }
 
-function tradeToast(kind: string, p: Position) {
-  const pair = `${p.symbol} · ${p.side} on ${titleCase(p.exchange)}`;
-  if (kind === "opened") {
-    toast.info(`Opened #${p.id}: ${pair}`, {
-      description: `Leader ${pct(p.entry_lead_move_pct)}, lag ${pct(p.entry_deviation_pct)}, expected net ${pct(p.entry_expected_net_pct)}`,
-    });
-  } else {
-    const pnl = Number(p.pnl_tmn ?? 0);
-    const msg = `Closed #${p.id} (${(p.close_reason ?? "").replace(/_/g, " ")}): ${pair}`;
-    const description = `PnL ${toman(p.pnl_tmn, { sign: true })} TMN`;
-    if (pnl >= 0) toast.success(msg, { description });
-    else toast.error(msg, { description });
-  }
+function fillToast(f: Fill) {
+  const what = `${f.side === "buy" ? "Bought" : "Sold"} ${f.symbol} on ${titleCase(f.exchange)}`;
+  const how = f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")}, at market`;
+  const description = `${toman(f.notional_tmn)} TMN at ${price(f.price)} (${how})` +
+    (f.side === "sell" ? ` · PnL ${toman(f.realized_tmn, { sign: true })} TMN` : "");
+  if (f.side === "buy") toast.info(what, { description });
+  else if (Number(f.realized_tmn) >= 0) toast.success(what, { description });
+  else toast.error(what, { description });
 }
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
@@ -69,10 +64,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       setLastMessageAt(Date.now());
       setConn("live");
     });
-    es.addEventListener("trade", (e) => {
-      const { kind, position } = JSON.parse((e as MessageEvent).data);
-      tradeToast(kind, position);
-    });
+    es.addEventListener("fill", (e) => fillToast(JSON.parse((e as MessageEvent).data)));
     es.addEventListener("logout", () => toLogin());
     es.addEventListener("error", () => {
       if (closed) return;

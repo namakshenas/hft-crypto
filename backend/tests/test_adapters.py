@@ -1,8 +1,9 @@
 import time
+from decimal import Decimal
 
 import httpx
 
-from app.adapters.base import BaseAdapter
+from app.adapters.base import BaseAdapter, RateLimited
 
 
 def make_adapter(settings, handler, interval):
@@ -31,9 +32,28 @@ async def test_second_429_raises(settings):
     a, client = make_adapter(settings, lambda r: httpx.Response(429, headers={"retry-after": "0"}), 0)
     try:
         await a.get_json("https://x/ob")
-        raise AssertionError("expected HTTPStatusError")
-    except httpx.HTTPStatusError as exc:
-        assert exc.response.status_code == 429
+        raise AssertionError("expected RateLimited")
+    except RateLimited:
+        pass
+    await client.aclose()
+
+
+async def test_nobitex_backoff_stops_every_request_until_it_passes(settings):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(429, json={"status": "failed", "code": "TooManyRequests", "backOff": 12})
+
+    a, client = make_adapter(settings, handler, 0)
+    for _ in range(2):
+        try:
+            await a.get_json("https://x/trades")
+            raise AssertionError("expected RateLimited")
+        except RateLimited:
+            pass
+    assert len(calls) == 1                       # no retry within 12 s, and the 2nd call never left
+    assert a._next_request_at - time.monotonic() > 10
     await client.aclose()
 
 
@@ -52,14 +72,32 @@ async def test_requests_are_spaced(settings):
     await client.aclose()
 
 
-def test_bitpin_limits_from_config():
+def test_limits_from_config():
     from app.config import load_settings
-    ex = load_settings().exchange("bitpin")
+    s = load_settings()
+    ex = s.exchange("bitpin")
     assert ex.request_interval_seconds == 0.3 and ex.max_requests_per_minute == 48
+    assert ex.trade_requests_per_minute == 18 and s.max_quoted("bitpin") == 2
+    assert s.exchange("nobitex").trade_requests_per_minute <= 60    # Nobitex docs: trades 60/min
+
+
+def test_trade_budget_shares_the_overall_cap(settings):
+    a, _ = make_adapter(settings, lambda r: httpx.Response(200), 0)
+    a.max_rpm, a.trade_rpm = 0, 36
+    assert a.trade_budget() == 6                 # 36/min at 10 s ticks
+    now = time.monotonic()
+    a._recent_trade_requests.extend([now - 1] * 33)
+    assert a.trade_budget() == 3                 # what's left of the minute
+    a.max_rpm = 48
+    a._recent_requests.extend([now - 1] * 47)
+    assert a.trade_budget() == 1                 # and of the overall cap
+    a.trade_rpm = 0
+    assert a.trade_budget() == 0
 
 
 def test_request_budget_per_tick_and_per_minute(settings):
     a, _ = make_adapter(settings, lambda r: httpx.Response(200), 0)
+    a.max_rpm = 0
     assert a.request_budget() is None          # no limit configured
     a.max_rpm = 48                             # 10 s ticks -> 8 per tick
     assert a.request_budget() == 8
@@ -108,6 +146,17 @@ async def test_bitpin_rotates_stalest_symbols_within_budget(settings):
     await client.aclose()
 
 
+async def test_bitpin_puts_quoted_markets_first_and_leaves_room_for_trades(settings):
+    coins = [f"C{i}" for i in range(13)]
+    a, client = make_bitpin(settings, lambda r: httpx.Response(200, json=BOOK), coins, 48)
+    for _ in range(3):                         # C12 was fetched most recently, yet it comes first
+        await a.fetch(coins)
+    got = [q.symbol for q in await a.fetch(coins, priority=("C12",), reserve=3)]
+    assert got[0] == "C12" or "C12" in got
+    assert len(got) == 5                       # 8 per tick - 3 kept for recent-trades calls
+    await client.aclose()
+
+
 async def test_bitpin_keeps_partial_results(settings):
     def handler(request):
         if "ETH" in request.url.path:
@@ -118,3 +167,59 @@ async def test_bitpin_keeps_partial_results(settings):
     quotes = await a.fetch(["BTC", "ETH"])
     assert [q.symbol for q in quotes] == ["BTC"]
     await client.aclose()
+
+
+# ---------------------------------------------------------------- recent trades parsing
+
+def adapter_with(cls_name, settings, payload):
+    import importlib
+    mod = importlib.import_module(f"app.adapters.{cls_name.lower()}")
+    cls = getattr(mod, f"{cls_name}Adapter")
+    urls = []
+
+    def handler(request):
+        urls.append(str(request.url))
+        return httpx.Response(200, json=payload)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return cls(cls_name.lower(), settings, client), urls, client
+
+
+async def test_nobitex_trades_are_divided_by_10_and_keyed(settings):
+    payload = {"status": "ok", "trades": [
+        {"time": 1796661854126, "price": "142200110110", "volume": "0.000056", "type": "sell"},
+        {"time": 1796661854126, "price": "142200110110", "volume": "0.000056", "type": "sell"},
+        {"time": 1796661845606, "price": "142200100000", "volume": "0.000077", "type": "buy"}]}
+    a, urls, client = adapter_with("Nobitex", settings, payload)
+    tr = await a.fetch_trades("BTC")
+    assert urls[0].endswith("/v2/trades/BTCIRT")
+    assert tr[0].price == Decimal("14220011011") and tr[0].qty == Decimal("0.000056")
+    assert len({t.key for t in tr}) == 3        # identical twin trades both count
+    assert a._recent_trade_requests             # counted against the trades budget
+    await client.aclose()
+
+
+async def test_wallex_bitpin_tabdeal_trades(settings):
+    cases = {
+        "Wallex": ({"result": {"latestTrades": [{"symbol": "BTCTMN", "quantity": "0.5", "price": "14229000000.00",
+                                                 "isBuyOrder": False, "timestamp": "2026-12-07T16:44:21Z"}]}},
+                   "symbol=BTCTMN"),
+        "Bitpin": ([{"id": "3869798112_3869798119", "price": "14210393277", "base_amount": "0.5", "side": "buy",
+                     "time": 1796661784.599}], "/mth/matches/BTC_IRT/"),
+        "Tabdeal": ([{"id": 207211657, "price": "14138229949.00", "qty": "0.5", "time": 1796661810094,
+                      "isBuyerMaker": True}], "symbol=BTCIRT"),
+    }
+    for name, (payload, url_part) in cases.items():
+        a, urls, client = adapter_with(name, settings, payload)
+        tr = await a.fetch_trades("BTC")
+        assert url_part in urls[0], (name, urls)
+        assert len(tr) == 1 and tr[0].qty == Decimal("0.5") and tr[0].ts is not None and tr[0].key, name
+        assert tr[0].price > Decimal("14000000000"), name
+        await client.aclose()
+
+
+def test_bad_trade_rows_are_skipped():
+    from app.adapters.base import make_trades
+    tr = make_trades("x", "BTC", [("0", "1", None, "a"), ("abc", "1", None, "b"), ("10", "-1", None, "c"),
+                                  ("10", "2", None, "d")])
+    assert [t.key for t in tr] == ["d"]

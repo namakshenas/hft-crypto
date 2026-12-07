@@ -43,7 +43,7 @@ def client():
 
 def test_routes_require_session(client):
     assert client.get("/api/health").status_code == 200
-    for path in ["/api/meta", "/api/prices", "/api/opportunities", "/api/portfolio", "/api/status",
+    for path in ["/api/meta", "/api/prices", "/api/markets", "/api/portfolio", "/api/status",
                  "/api/snapshot", "/api/stream"]:
         assert client.get(path).status_code == 401, path
 
@@ -58,12 +58,13 @@ def test_login_flow(client):
     meta = client.get("/api/meta").json()
     assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
-    assert meta["strategy"]["depth_levels"] == 20 and "maintenance_margin_rate" in meta["paper"]   # Settings page
-    st, exs = meta["strategy"], meta["exchanges"]
-    assert st["lead_min_move_pct"] == "0.4" and st["leader_reversal_exit_pct"] == "50"
-    assert (exs["bitpin"]["max_hold_minutes"], exs["bitpin"]["own_max_hold"]) == (1.0, True)
-    assert (exs["nobitex"]["max_hold_minutes"], exs["tabdeal"]["max_hold_minutes"]) == (3.0, 1.0)
-    assert (exs["wallex"]["max_hold_minutes"], exs["wallex"]["own_max_hold"]) == (5, False)   # strategy default
+    mm, exs = meta["mm"], meta["exchanges"]     # Settings page (real config.yaml)
+    assert mm["order_size_tmn"] == "5000000" and mm["depth_levels"] == 20
+    assert exs["bitpin"]["max_quoted_markets"] == 2 and exs["bitpin"]["own_max_quoted"] is True
+    assert {r["exchange"] for r in meta["fee_report"]} == set(meta["local_exchanges"])
+    for k in ("international_exchanges", "quote_stablecoin", "strategy"):
+        assert k not in meta                    # no arbitrage settings left
+    assert client.get("/api/markets").status_code == 200
     assert client.get("/api/portfolio").json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401

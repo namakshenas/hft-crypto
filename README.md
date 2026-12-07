@@ -1,9 +1,10 @@
-# Arbitrage Monitor
+# Market Maker (paper)
 
-Compares crypto prices on Iranian exchanges (Nobitex, Wallex, Bitpin, Tabdeal) with
-international ones (Binance, OKX, Bybit). The internationals lead and the locals follow with a
-delay: when the international price moves and one local exchange hasn't followed yet, the app
-paper-trades **that one exchange** (long or short, leveraged) until it catches up. Paper money only.
+Paper market making on Iranian exchanges (Nobitex, Wallex, Bitpin, Tabdeal). Every market is one
+coin on one exchange, run on its own: the app rests a paper bid and ask one price step inside that
+market's best bid and ask, fills them from the market's own recent trades, and earns the gap after
+maker fees. Only that market's own order book and trades are used: no arbitrage, no comparison
+between exchanges, no international prices. Paper money only, public market data only.
 
 The full spec is in [CLAUDE.md](CLAUDE.md).
 
@@ -37,18 +38,18 @@ build cache afterwards, rotates container logs and caps the system journal at 20
 ## Configuration
 
 - `.env`: exchange and coin lists, DB, login. Change a list and restart. Nothing else is needed.
-- `backend/config.yaml`: fees, margin/short support per coin, symbol mapping, strategy thresholds.
-  **Fees and margin support are placeholders: check them on each exchange before trusting the numbers.**
+- `backend/config.yaml`: fees, symbol mapping, request budgets per exchange, market-making thresholds (`mm:`).
+  **Fees are placeholders: check your maker/taker fee on each exchange before trusting the numbers.**
+  A market needs a gap of at least 2 maker fees + `min_edge_pct` to be quoted.
 
 ## Layout
 
 ```
-backend/app/adapters/   one adapter per local exchange + ccxt for internationals
-backend/app/collector.py 10 s loop: fetch → store → signals → paper engine → SSE
-backend/app/pricing.py   staleness, synthetic prices, fair value, premiums
-backend/app/opportunities.py  follower signals: usual premium, lag, leader move, expected net
-backend/app/paper.py     paper-trading engine (one exchange per position)
-backend/app/api.py       FastAPI REST + SSE + login
-backend/schema.sql       applied at every start (idempotent)
-frontend/                Next.js + shadcn/ui; app/api/[...path] proxies /api to the backend
+backend/app/adapters/    one adapter per local exchange: order book + recent trades, rate limits
+backend/app/collector.py  10 s loop: books → trades calls → store → market maker → SSE
+backend/app/book.py       one market's book: gap, price step, imbalance, walking the book
+backend/app/mm.py         paper market maker: eligibility, quotes, fills, inventory risk, PnL
+backend/app/api.py        FastAPI REST + SSE + login
+backend/schema.sql        applied at every start (idempotent)
+frontend/                 Next.js + shadcn/ui; app/api/[...path] proxies /api to the backend
 ```

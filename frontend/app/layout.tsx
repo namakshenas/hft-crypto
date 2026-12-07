@@ -5,8 +5,8 @@ import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Arbitrage Monitor",
-  description: "Local exchange arbitrage monitor and paper trader",
+  title: "Market Maker · paper",
+  description: "Paper market maker on local exchanges",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -17,12 +17,14 @@ export function toman(v: V, opts: { decimals?: number; sign?: boolean } = {}): s
   return `${neg ? "-" : opts.sign && x > 0 ? "+" : ""}${s}`;
 }
 
-export function usdt(v: V): string {
+/** A price in Toman: like toman(), but it keeps the decimals the price really has (up to 2), so a
+ *  0.1-Toman step (Nobitex quotes in Rial) stays visible: 14,894.1 is not shown as 14,894. */
+export function price(v: V): string {
   const x = n(v);
   if (x === null) return "—";
-  const abs = Math.abs(x);
-  const decimals = abs >= 1000 ? 2 : abs >= 1 ? 4 : 6;
-  return x.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  if (Math.abs(x) < 100) return toman(x);
+  const frac = String(v).split(".")[1]?.replace(/0+$/, "").length ?? 0;
+  return toman(x, { decimals: Math.min(frac, 2) });
 }
 
 export function pct(v: V, decimals = 2, sign = true): string {

@@ -3,168 +3,150 @@ export type Dec = string;
 
 export interface Meta {
   local_exchanges: string[];
-  international_exchanges: string[];
   coins: string[];
-  quote_stablecoin: string;
   fetch_interval_seconds: number;
   stale_threshold_seconds: number;
-  usdt_freeze_minutes: number;
-  usdt_max_hold_hours: number;
-  min_net_spread_pct: Dec;
-  fee_type: string;
-  fees: Record<string, { maker: Dec; taker: Dec }>;
-  fee_report: { exchange: string; round_trip_fee_pct: Dec; gross_needed_pct: Dec }[];
   symbol_fallbacks: Record<string, string[]>;
+  fee_report: { exchange: string; round_trip_fee_pct: Dec; gap_needed_pct: Dec; taker_fee_pct: Dec }[];
   exchanges: Record<string, {
-    margin_long: "*" | string[];
-    margin_short: "*" | string[];
+    maker_fee: Dec;
+    taker_fee: Dec;
     symbol_map: Record<string, string>;
     max_requests_per_minute: number;
-    max_hold_minutes: number;       // timeout in effect on this exchange
-    own_max_hold: boolean;          // set for this exchange (else the strategy default)
+    trade_requests_per_minute: number;
+    max_quoted_markets: number;
+    own_max_quoted: boolean;
   }>;
-  paper: {
-    starting_capital_tmn: Dec;
-    capital_split: Record<string, Dec>;
-    leverage: Dec;
-    margin_per_trade_tmn: Dec;
-    maintenance_margin_rate: Dec;
-  };
-  strategy: {
-    entry_min_net_pct: Dec;
-    lead_min_move_pct: Dec;
-    lead_lookback_seconds: number;
-    baseline_window_minutes: number;
-    entry_confirm_ticks: number;
-    max_open_positions: number;
-    cooldown_minutes: number;
-    stop_loss_pct_of_margin: Dec;
-    max_hold_minutes: number;
-    max_book_spread_pct: Dec;
-    one_position_per_coin: boolean;
-    baseline_min_samples: number;
+  paper: { starting_capital_tmn: Dec; capital_split: Record<string, Dec> };
+  mm: {
+    order_size_tmn: Dec;
+    max_inventory_tmn: Dec;
+    min_edge_pct: Dec;
+    max_spread_pct: Dec;
+    min_trades_per_minute: Dec;
+    activity_window_minutes: number;
+    imbalance_levels: number;
+    imbalance_pull: Dec;
+    max_quoted_markets: number;
+    inventory_max_hold_minutes: number;
+    stop_loss_pct: Dec;
     depth_levels: number;
-    enforce_margin_support: boolean;
-    leader_reversal_exit_pct: Dec;  // 0 = off
   };
 }
 
-/** A local exchange's USDT/TMN rate: live, or halted (the pair stops trading nightly) and held. */
-export interface UsdtStatus {
-  state: "live" | "halted" | "none";
-  reason: string | null;        // "price unchanged" | "market suspended" | "no reply" | "no USDT rate"
-  since: string | null;
-  rate_ts: string | null;       // when the rate in use was fetched
-}
-
-export interface QuoteView {
+/** One market's book top (one coin on one exchange). */
+export interface BookCell {
   bid: Dec;
   ask: Dec;
   bid_qty: Dec | null;
   ask_qty: Dec | null;
   ts: string;
   stale: boolean;
-  premium_pct?: Dec | null;
+  spread_pct: Dec;
+  imbalance: Dec | null;
 }
 
 export interface PriceRow {
   coin: string;
-  locals: Record<string, QuoteView | null>;
-  intl: Record<string, QuoteView | null>;
-  synthetic: Record<string, Record<string, { bid: Dec; ask: Dec }>>; // intl -> local -> converted at that local's USDT
-  reference: Record<string, { bid: Dec; ask: Dec; fair: Dec }>;    // local -> median of internationals at its own USDT
-  fair: Dec | null;
+  exchanges: Record<string, BookCell | null>;
 }
 
-/** Follower signal for one coin on one local exchange (see backend/app/opportunities.py). */
-export interface Opportunity {
-  symbol: string;
+/** A market as the market maker sees it (backend/app/mm.py). */
+export interface MarketRow {
   exchange: string;
-  side: "long" | "short" | null;
-  bid: Dec;
-  ask: Dec;
-  fair: Dec | null;            // leader price in TMN at this exchange's USDT rate
-  premium_pct: Dec | null;
-  baseline_pct: Dec | null;    // usual premium (rolling mean)
-  deviation_pct: Dec | null;   // premium - baseline: < 0 lagging below, > 0 lagging above
-  lead_move_pct: Dec | null;   // international move over the lookback
-  fee_pct: Dec;                // open + close on this exchange
-  expected_gross_pct: Dec | null;  // at the average fill for the trade size (entry_price)
-  expected_net_pct: Dec | null;
-  entry_price: Dec | null;     // average fill to open the trade size; null = the book can't fill it
-  entry_qty: Dec | null;
-  flagged: boolean;
-  samples: number;
-  confirm_ticks: number;
-  blocked: string | null;
+  symbol: string;
+  bid: Dec | null;
+  ask: Dec | null;
+  fresh: boolean;
+  spread_pct: Dec | null;
+  captured_pct: Dec | null;     // our ask - our bid, one step inside the best prices
+  required_pct: Dec | null;     // 2 maker fees + min edge
+  imbalance: Dec | null;
+  activity: Dec | null;         // its own trades per minute
+  activity_at: string | null;
+  eligible: boolean;
+  score: Dec | null;
+  our_bid: Dec | null;
+  our_bid_qty: Dec | null;
+  our_ask: Dec | null;
+  our_ask_qty: Dec | null;
+  inv_qty: Dec;
+  inv_cost: Dec;
+  status: string;
+  fills: number;
+  realized: Dec;
 }
 
-/** Paper position: one leg on one local exchange. */
-export interface Position {
-  id: number;
-  symbol: string;
+export interface Fill {
+  id: number | null;
+  ts: string;
   exchange: string;
-  side: "long" | "short";
-  leverage: Dec;
-  margin_tmn: Dec;
-  notional_tmn: Dec;
+  symbol: string;
+  side: "buy" | "sell";
+  price: Dec;
   qty: Dec;
-  entry_price: Dec;
-  entry_fair: Dec | null;
-  entry_deviation_pct: Dec | null;
-  entry_lead_move_pct: Dec | null;
-  entry_expected_net_pct: Dec;
-  entry_leader_price?: Dec | null;
-  open_fee: Dec;
-  liq_price: Dec;
-  opened_at: string;
-  status: "open" | "closed";
-  mark_price?: Dec | null;
-  current_deviation_pct?: Dec | null;
-  stale?: boolean;
-  unrealized?: Dec | null;
-  unrealized_pct_margin?: Dec | null;
-  liq_distance_pct?: Dec | null;
-  exit_price?: Dec | null;
-  exit_deviation_pct?: Dec | null;
-  close_fee?: Dec | null;
-  fees_tmn?: Dec | null;
-  pnl_tmn?: Dec | null;
-  close_reason?: "take_profit" | "stop_loss" | "leader_reversal" | "timeout" | "liquidated" | null;
-  closed_at?: string | null;
+  notional_tmn: Dec;
+  fee_tmn: Dec;
+  liquidity: "maker" | "taker";
+  reason: "quote" | "timeout" | "stop_loss";
+  realized_tmn: Dec;
+  inv_qty_after: Dec;
+  inv_cost_after: Dec;
+}
+
+export interface InventoryRow {
+  exchange: string;
+  symbol: string;
+  qty: Dec;
+  cost: Dec;
+  avg_price: Dec;
+  buy_fees: Dec;
+  mark_price: Dec | null;
+  mark_value: Dec | null;
+  unrealized: Dec | null;
+  unrealized_pct: Dec | null;
+  since: string | null;
+  held_seconds: number | null;
+  stale: boolean;
+  ask: Dec | null;
+  status: string;
 }
 
 export interface ExchangeBalance {
   allocation: Dec;
-  balance: Dec;
-  unrealized: Dec;
+  cash: Dec;
+  inventory_cost: Dec;
+  inventory_value: Dec;
   equity: Dec;
-  used_margin: Dec;
-  free_margin: Dec;
+  realized: Dec;
+  fees: Dec;
+  fills: number;
 }
 
 export interface Portfolio {
   totals: {
     starting_capital: Dec;
     equity: Dec;
+    cash: Dec;
     realized_pnl: Dec;
     unrealized_pnl: Dec;
     fees_paid: Dec;
-    used_margin: Dec;
-    free_margin: Dec;
-    open_positions: number;
-    closed_positions: number;
+    inventory_cost: Dec;
+    inventory_value: Dec;
+    fills: number;
+    maker_share_pct: Dec | null;
+    sells: number;
     win_rate_pct: Dec | null;
-    trades_per_day: Dec | null;
+    fills_per_day: Dec | null;
+    quoting: number;
   };
   exchanges: Record<string, ExchangeBalance>;
-  open: Position[];
-  closed: Position[];
+  inventory: InventoryRow[];
+  fills: Fill[];
 }
 
 export interface ExchangeHealth {
   exchange: string;
-  kind: "local" | "international";
   status: "pending" | "ok" | "error";
   last_success: string | null;
   last_attempt: string | null;
@@ -174,16 +156,19 @@ export interface ExchangeHealth {
   consecutive_errors: number;
   quote_count: number;
   latency_ms: number | null;
+  trade_calls: number;
+  trade_errors: number;
+  last_trade_error: string | null;
+  trade_requests_last_minute: number;
 }
 
 export interface Snapshot {
   ts: string;
-  prices: { usdt: Record<string, (QuoteView & UsdtStatus) | null>; rows: PriceRow[] };
-  opportunities: Opportunity[];
+  prices: { rows: PriceRow[] };
+  markets: MarketRow[];
   portfolio: Portfolio;
   health: {
     exchanges: ExchangeHealth[];
-    usdt: Record<string, UsdtStatus>;
     last_tick_at: string | null;
     last_tick_ms: number | null;
     ticks: number;

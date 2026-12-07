@@ -1,10 +1,11 @@
-"""Tabdeal (Binance-style API). Toman markets (…IRT) are quoted in Toman. One depth call per market."""
+"""Tabdeal (Binance-style API). Toman markets (…IRT) are quoted in Toman. One depth call per market;
+recent trades are one call per market (the last 100 trades)."""
 from __future__ import annotations
 
 import asyncio
 import logging
 
-from .base import TMN, BaseAdapter, Quote, now_utc, quote_from_book
+from .base import TMN, BaseAdapter, Quote, Trade, make_trades, ms_to_dt, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api1.tabdeal.org/r"
@@ -19,10 +20,10 @@ class TabdealAdapter(BaseAdapter):
         data = await self.get_json(f"{BASE}/api/v1/exchangeInfo")
         return {m["symbol"] for m in data if m.get("quoteAsset") == "IRT" and m.get("status") == "TRADING"}
 
-    async def fetch(self, symbols: list[str]) -> list[Quote]:
+    async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()
         sem = asyncio.Semaphore(self.max_concurrency)
-        want = self.settings.strategy.depth_levels
+        want = self.settings.mm.depth_levels
         limit = next((x for x in DEPTH_LIMITS if x >= want), DEPTH_LIMITS[-1])
 
         async def one(coin: str) -> Quote | None:
@@ -34,7 +35,7 @@ class TabdealAdapter(BaseAdapter):
             return quote_from_book(
                 exchange=self.name, symbol=coin, quote_ccy=TMN,
                 bids=book.get("bids") or [], asks=book.get("asks") or [],
-                levels=self.settings.strategy.depth_levels, ts=now_utc(),
+                levels=self.settings.mm.depth_levels, ts=now_utc(),
             )
 
         results = await asyncio.gather(*(one(c) for c in symbols), return_exceptions=True)
@@ -49,3 +50,9 @@ class TabdealAdapter(BaseAdapter):
         for e in errors:
             log.warning("%s: %s", self.name, e)
         return quotes
+
+    async def fetch_trades(self, coin: str) -> list[Trade]:
+        sym = self.native.get(coin) or f"{coin}IRT"
+        data = await self.get_json(f"{BASE}/api/v1/trades", trades=True, symbol=sym, limit=100)
+        rows = [(t.get("price"), t.get("qty"), ms_to_dt(t.get("time")), str(t.get("id"))) for t in data or []]
+        return make_trades(self.name, coin, rows)

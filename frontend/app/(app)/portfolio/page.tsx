@@ -6,82 +6,58 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Ex, PageTitle, Section, Signed, StaleBadge, Stat, Waiting } from "@/components/common";
 import { Button } from "@/components/ui/button";
-import { apiFetch, useLive, useNow } from "@/components/live-provider";
-import { dateTime, duration, num, pct, signClass, toman } from "@/lib/format";
-import type { Position } from "@/lib/types";
+import { apiFetch, useLive } from "@/components/live-provider";
+import { dateTime, duration, num, pct, price, qty, signClass, toman } from "@/lib/format";
+import type { Fill, InventoryRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const REASON_STYLE: Record<string, string> = {
-  take_profit: "border-emerald-300 bg-emerald-50 text-emerald-700",
+  quote: "border-slate-300 bg-slate-50 text-slate-700",
+  timeout: "border-amber-300 bg-amber-50 text-amber-800",
   stop_loss: "border-red-300 bg-red-50 text-red-700",
-  leader_reversal: "border-amber-300 bg-amber-50 text-amber-800",
-  timeout: "border-slate-300 bg-slate-50 text-slate-700",
-  liquidated: "border-red-500 bg-red-600 text-white",
 };
 
-function PnlCell({ tmn, pctMargin }: { tmn?: string | null; pctMargin?: string | null }) {
+function SideBadge({ side }: { side: Fill["side"] }) {
   return (
-    <div className={cn("num leading-tight", signClass(tmn))}>
-      <div>{toman(tmn, { sign: true })}</div>
-      <div className="text-[11px] opacity-80">{pct(pctMargin)}</div>
-    </div>
-  );
-}
-
-function LiqDistance({ value }: { value?: string | null }) {
-  if (value === null || value === undefined) return <span className="num text-muted-foreground">—</span>;
-  const x = Number(value);
-  const cls = x < 2 ? "text-red-600 font-semibold" : x < 5 ? "text-amber-600" : "text-muted-foreground";
-  return <span className={cn("num", cls)}>{pct(value, 2, false)}</span>;
-}
-
-function SideBadge({ side }: { side: Position["side"] }) {
-  return (
-    <Badge variant="outline" className={side === "long" ? "border-emerald-300 text-emerald-700" : "border-red-300 text-red-700"}>
+    <Badge variant="outline" className={side === "buy" ? "border-emerald-300 text-emerald-700" : "border-red-300 text-red-700"}>
       {side}
     </Badge>
   );
 }
 
-function OpenTable({ rows, now }: { rows: Position[]; now: number }) {
-  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No open positions.</div>;
+function InventoryTable({ rows, maxHold }: { rows: InventoryRow[]; maxHold: number }) {
+  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No coin held. Only Toman.</div>;
   return (
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead>#</TableHead>
-          <TableHead>Coin</TableHead>
-          <TableHead>Exchange</TableHead>
-          <TableHead>Side</TableHead>
-          <TableHead className="text-right" title="Entry fill → the price you would close at now (long: bid, short: ask)">Entry → now</TableHead>
-          <TableHead className="text-right" title="Leader move that triggered the entry">Leader</TableHead>
-          <TableHead className="text-right" title="Lag versus the usual premium: entry → now (0 = caught up)">Lag entry → now</TableHead>
-          <TableHead className="text-right">Unrealized</TableHead>
-          <TableHead className="text-right">To liquidation</TableHead>
-          <TableHead className="text-right">Age</TableHead>
+          <TableHead>Market</TableHead>
+          <TableHead className="text-right">Quantity</TableHead>
+          <TableHead className="text-right" title="Average buy price → what selling it all now would bring per coin (walking the bids)">Avg cost → now</TableHead>
+          <TableHead className="text-right">Cost</TableHead>
+          <TableHead className="text-right" title="Value if sold now at market (taker fee), minus cost and the buy fees">Unrealized</TableHead>
+          <TableHead className="text-right">Our ask</TableHead>
+          <TableHead className="text-right" title={`Sold at market after ${maxHold} min`}>Held</TableHead>
+          <TableHead>Status</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((p) => (
-          <TableRow key={p.id}>
-            <TableCell className="num text-muted-foreground">{p.id}</TableCell>
-            <TableCell className="font-semibold">
-              {p.symbol} {p.stale ? <StaleBadge /> : null}
-            </TableCell>
-            <TableCell><Ex name={p.exchange} /></TableCell>
-            <TableCell><SideBadge side={p.side} /></TableCell>
+        {rows.map((r) => (
+          <TableRow key={`${r.exchange}-${r.symbol}`}>
+            <TableCell><Ex name={r.exchange} /> · <span className="font-semibold">{r.symbol}</span></TableCell>
+            <TableCell className="num">{qty(r.qty)}</TableCell>
             <TableCell className="num leading-tight">
-              <div>{toman(p.entry_price)}</div>
-              <div className="text-muted-foreground">{toman(p.mark_price)}</div>
+              <div>{price(r.avg_price)}</div>
+              <div className="text-muted-foreground">{price(r.mark_price)} {r.stale ? <StaleBadge /> : null}</div>
             </TableCell>
-            <TableCell className={cn("num", signClass(p.entry_lead_move_pct))}>{pct(p.entry_lead_move_pct)}</TableCell>
-            <TableCell className="num leading-tight">
-              <div>{pct(p.entry_deviation_pct)}</div>
-              <div className="text-muted-foreground">{pct(p.current_deviation_pct)}</div>
+            <TableCell className="num">{toman(r.cost)}</TableCell>
+            <TableCell className={cn("num leading-tight font-semibold", signClass(r.unrealized))}>
+              <div>{toman(r.unrealized, { sign: true })}</div>
+              <div className="text-[11px] opacity-80">{pct(r.unrealized_pct)}</div>
             </TableCell>
-            <TableCell className="font-semibold"><PnlCell tmn={p.unrealized} pctMargin={p.unrealized_pct_margin} /></TableCell>
-            <TableCell className="text-right"><LiqDistance value={p.liq_distance_pct} /></TableCell>
-            <TableCell className="num">{duration((now - new Date(p.opened_at).getTime()) / 1000)}</TableCell>
+            <TableCell className="num">{price(r.ask)}</TableCell>
+            <TableCell className={cn("num", r.held_seconds !== null && r.held_seconds > maxHold * 60 * 0.8 && "text-amber-600")}>{duration(r.held_seconds)}</TableCell>
+            <TableCell className="text-xs">{r.status}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -89,59 +65,52 @@ function OpenTable({ rows, now }: { rows: Position[]; now: number }) {
   );
 }
 
-function ClosedTable({ rows }: { rows: Position[] }) {
-  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No closed positions yet.</div>;
+function FillsTable({ rows }: { rows: Fill[] }) {
+  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No fills yet.</div>;
   return (
     <Table>
       <TableHeader>
         <TableRow>
           <TableHead>#</TableHead>
-          <TableHead>Coin</TableHead>
-          <TableHead>Exchange</TableHead>
+          <TableHead>Time</TableHead>
+          <TableHead>Market</TableHead>
           <TableHead>Side</TableHead>
-          <TableHead className="text-right">Entry → exit</TableHead>
-          <TableHead className="text-right">Lag entry → exit</TableHead>
-          <TableHead>Opened</TableHead>
-          <TableHead className="text-right">Held</TableHead>
-          <TableHead>Reason</TableHead>
-          <TableHead className="text-right">Fees</TableHead>
-          <TableHead className="text-right">Realized PnL</TableHead>
+          <TableHead className="text-right">Price</TableHead>
+          <TableHead className="text-right">Quantity</TableHead>
+          <TableHead className="text-right">Toman</TableHead>
+          <TableHead className="text-right">Fee</TableHead>
+          <TableHead>How</TableHead>
+          <TableHead className="text-right" title="Sells: proceeds − cost − this fee − the buy fees of what was sold">Realized PnL</TableHead>
+          <TableHead className="text-right">Holding after</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((p) => {
-          const held = p.closed_at ? (new Date(p.closed_at).getTime() - new Date(p.opened_at).getTime()) / 1000 : null;
-          const pctMargin = p.pnl_tmn ? (Number(p.pnl_tmn) / Number(p.margin_tmn)) * 100 : null;
-          return (
-            <TableRow key={p.id}>
-              <TableCell className="num text-muted-foreground">{p.id}</TableCell>
-              <TableCell className="font-semibold">{p.symbol}</TableCell>
-              <TableCell><Ex name={p.exchange} /></TableCell>
-              <TableCell><SideBadge side={p.side} /></TableCell>
-              <TableCell className="num leading-tight">
-                <div>{toman(p.entry_price)}</div>
-                <div className="text-muted-foreground">{toman(p.exit_price)}</div>
-              </TableCell>
-              <TableCell className="num leading-tight">
-                <div>{pct(p.entry_deviation_pct)}</div>
-                <div className="text-muted-foreground">{pct(p.exit_deviation_pct)}</div>
-              </TableCell>
-              <TableCell className="font-mono text-xs tabular-nums">{dateTime(p.opened_at)}</TableCell>
-              <TableCell className="num">{duration(held)}</TableCell>
-              <TableCell>
-                <Badge variant="outline" className={REASON_STYLE[p.close_reason ?? ""]}>{(p.close_reason ?? "").replace(/_/g, " ")}</Badge>
-              </TableCell>
-              <TableCell className="num text-muted-foreground">{toman(p.fees_tmn)}</TableCell>
-              <TableCell className="font-semibold"><PnlCell tmn={p.pnl_tmn} pctMargin={pctMargin?.toString()} /></TableCell>
-            </TableRow>
-          );
-        })}
+        {rows.map((f, i) => (
+          <TableRow key={f.id ?? `m${i}`}>
+            <TableCell className="num text-muted-foreground">{f.id ?? "—"}</TableCell>
+            <TableCell className="font-mono text-xs tabular-nums">{dateTime(f.ts)}</TableCell>
+            <TableCell><Ex name={f.exchange} /> · <span className="font-semibold">{f.symbol}</span></TableCell>
+            <TableCell><SideBadge side={f.side} /></TableCell>
+            <TableCell className="num">{price(f.price)}</TableCell>
+            <TableCell className="num">{qty(f.qty)}</TableCell>
+            <TableCell className="num">{toman(f.notional_tmn)}</TableCell>
+            <TableCell className="num text-muted-foreground">{toman(f.fee_tmn)}</TableCell>
+            <TableCell>
+              <Badge variant="outline" className={REASON_STYLE[f.reason]}>
+                {f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")} · taker`}
+              </Badge>
+            </TableCell>
+            <TableCell className={cn("num font-semibold", f.side === "sell" ? signClass(f.realized_tmn) : "text-muted-foreground")}>
+              {f.side === "sell" ? toman(f.realized_tmn, { sign: true }) : "—"}
+            </TableCell>
+            <TableCell className="num text-muted-foreground">{Number(f.inv_qty_after) > 0 ? toman(f.inv_cost_after) : "0"}</TableCell>
+          </TableRow>
+        ))}
       </TableBody>
     </Table>
   );
 }
 
-/** Two-step full reset: first click arms it for 5 s, second click deletes all paper positions. */
 function ResetButton() {
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -159,7 +128,7 @@ function ResetButton() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirm: "RESET" }),
       });
-      toast.success("Simulation reset", { description: "All paper positions deleted. Back to starting capital." });
+      toast.success("Simulation reset", { description: "All paper fills deleted. Back to starting capital." });
     } catch (e) {
       toast.error("Reset failed", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -177,7 +146,7 @@ function ResetButton() {
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-xs text-muted-foreground">Delete all positions and history?</span>
+      <span className="text-xs text-muted-foreground">Delete all fills and history?</span>
       <Button variant="destructive" size="sm" onClick={reset} disabled={busy}>
         {busy ? "Resetting…" : "Confirm reset"}
       </Button>
@@ -190,25 +159,18 @@ function ResetButton() {
 
 export default function PortfolioPage() {
   const { meta, snapshot } = useLive();
-  const now = useNow();
   if (!meta || !snapshot) return <Waiting what="portfolio" />;
-  const { totals: t, exchanges, open, closed } = snapshot.portfolio;
-  const st = meta.strategy;
-  const holds = meta.local_exchanges.map((ex) => meta.exchanges[ex]?.max_hold_minutes ?? st.max_hold_minutes);
-  const holdText = holds.length && Math.min(...holds) !== Math.max(...holds)
-    ? `${Math.min(...holds)}–${Math.max(...holds)} min by exchange`
-    : `${holds[0] ?? st.max_hold_minutes} min`;
+  const { totals: t, exchanges, inventory, fills } = snapshot.portfolio;
+  const mm = meta.mm;
   const ret = ((Number(t.equity) - Number(t.starting_capital)) / Number(t.starting_capital)) * 100;
 
   return (
     <>
       <PageTitle title="Paper portfolio">
-        <span className="text-xs text-muted-foreground">
-          Paper money only. One exchange per position, {num(meta.paper.leverage, 0)}x, {toman(meta.paper.margin_per_trade_tmn)} TMN margin per trade.
-          Open: leader ≥ {pct(st.lead_min_move_pct, 2, false)} in {st.lead_lookback_seconds} s, expected net ≥ {pct(st.entry_min_net_pct, 2, false)}, {st.entry_confirm_ticks} tick{st.entry_confirm_ticks === 1 ? "" : "s"}.
-          Close: caught up and in profit, stop loss {num(st.stop_loss_pct_of_margin, 0)}% of margin,
-          {Number(st.leader_reversal_exit_pct) > 0 ? ` leader gives back ${num(st.leader_reversal_exit_pct, 0)}% of its move,` : ""}
-          {" "}max hold {holdText}, or liquidation.
+        <span className="max-w-3xl text-xs text-muted-foreground">
+          Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
+          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held is sold at market after {mm.inventory_max_hold_minutes} min or at a{" "}
+          {num(mm.stop_loss_pct, 1)}% loss.
         </span>
         <ResetButton />
       </PageTitle>
@@ -216,29 +178,30 @@ export default function PortfolioPage() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
         <Stat label="Equity (TMN)" value={toman(t.equity)} sub={pct(ret)} valueClass={signClass(ret)} />
         <Stat label="Realized PnL" value={<Signed value={t.realized_pnl}>{toman(t.realized_pnl, { sign: true })}</Signed>} sub="after all fees" />
-        <Stat label="Unrealized PnL" value={<Signed value={t.unrealized_pnl}>{toman(t.unrealized_pnl, { sign: true })}</Signed>} sub="after close fees" />
-        <Stat label="Fees paid" value={toman(t.fees_paid)} />
-        <Stat label="Used margin" value={toman(t.used_margin)} sub={`${t.open_positions}/${st.max_open_positions} open`} />
-        <Stat label="Free margin" value={toman(t.free_margin)} />
-        <Stat label="Win rate" value={t.win_rate_pct === null ? "—" : pct(t.win_rate_pct, 1, false)} sub={`${t.closed_positions} closed`} />
-        <Stat label="Trades / day" value={t.trades_per_day === null ? "—" : num(t.trades_per_day, 1)} />
+        <Stat label="Unrealized PnL" value={<Signed value={t.unrealized_pnl}>{toman(t.unrealized_pnl, { sign: true })}</Signed>} sub="if sold at market now" />
+        <Stat label="Fees paid" value={toman(t.fees_paid)} sub={t.maker_share_pct === null ? "—" : `${pct(t.maker_share_pct, 0, false)} maker fills`} />
+        <Stat label="Coin held (cost)" value={toman(t.inventory_cost)} sub={`worth ${toman(t.inventory_value)}`} />
+        <Stat label="Toman" value={toman(t.cash)} sub={`${t.quoting} markets quoting`} />
+        <Stat label="Winning sells" value={t.win_rate_pct === null ? "—" : pct(t.win_rate_pct, 1, false)} sub={`${t.sells} sells`} />
+        <Stat label="Fills / day" value={t.fills_per_day === null ? "—" : num(t.fills_per_day, 1)} sub={`${t.fills} fills`} />
       </div>
 
-      <Section title="Open positions" description="Marked at the price you would close at now (long at the bid, short at the ask, walking the book), after the estimated close fee. Updates every tick.">
-        <OpenTable rows={open} now={now} />
+      <Section title="Coin held" description="Bought by our bids and not sold yet. Marked at what selling it all at market now would bring (walking the bids, taker fee). Updates every tick.">
+        <InventoryTable rows={inventory} maxHold={mm.inventory_max_hold_minutes} />
       </Section>
 
-      <Section title="Balances per exchange" description="Allocation + realized PnL of positions on that exchange − open fees already paid.">
+      <Section title="Balances per exchange" description="Each exchange starts with its own Toman. Equity = Toman + coin held at what it would sell for now.">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Exchange</TableHead>
               <TableHead className="text-right">Allocation</TableHead>
-              <TableHead className="text-right">Balance</TableHead>
-              <TableHead className="text-right">Unrealized</TableHead>
+              <TableHead className="text-right">Toman</TableHead>
+              <TableHead className="text-right">Coin held (cost)</TableHead>
               <TableHead className="text-right">Equity</TableHead>
-              <TableHead className="text-right">Used margin</TableHead>
-              <TableHead className="text-right">Free margin</TableHead>
+              <TableHead className="text-right">Realized</TableHead>
+              <TableHead className="text-right">Fees</TableHead>
+              <TableHead className="text-right">Fills</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -246,19 +209,20 @@ export default function PortfolioPage() {
               <TableRow key={ex}>
                 <TableCell><Ex name={ex} /></TableCell>
                 <TableCell className="num text-muted-foreground">{toman(b.allocation)}</TableCell>
-                <TableCell className="num">{toman(b.balance)}</TableCell>
-                <TableCell className={cn("num", signClass(b.unrealized))}>{toman(b.unrealized, { sign: true })}</TableCell>
+                <TableCell className="num">{toman(b.cash)}</TableCell>
+                <TableCell className="num">{toman(b.inventory_cost)}</TableCell>
                 <TableCell className="num font-medium">{toman(b.equity)}</TableCell>
-                <TableCell className="num">{toman(b.used_margin)}</TableCell>
-                <TableCell className="num">{toman(b.free_margin)}</TableCell>
+                <TableCell className={cn("num", signClass(b.realized))}>{toman(b.realized, { sign: true })}</TableCell>
+                <TableCell className="num text-muted-foreground">{toman(b.fees)}</TableCell>
+                <TableCell className="num">{b.fills}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </Section>
 
-      <Section title="Closed positions" description="Realized PnL after the open and the close fee (last 100).">
-        <ClosedTable rows={closed} />
+      <Section title="Fills" description="Every paper fill, newest first (last 100). Maker = one of our resting quotes; taker = a market sell (timeout or stop loss).">
+        <FillsTable rows={fills} />
       </Section>
     </>
   );

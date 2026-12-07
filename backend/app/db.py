@@ -8,23 +8,18 @@ from decimal import Decimal
 
 import asyncpg
 
-from .adapters.base import Quote
+from .adapters.base import Quote, Trade
 from .config import BACKEND_DIR
-from .opportunities import Opportunity
-from .paper import Position
+from .mm import Fill
 
 log = logging.getLogger(__name__)
 
 SCHEMA_PATH = BACKEND_DIR / "schema.sql"
 SCHEMA_LOCK_ID = 7_400_131  # advisory lock so two workers never apply the schema at once
 
-POSITION_COLUMNS = [
-    "symbol", "exchange", "side", "leverage", "margin_tmn", "notional_tmn", "qty", "entry_price",
-    "entry_fair", "entry_deviation_pct", "entry_lead_move_pct", "entry_expected_net_pct",
-    "open_fee", "liq_price", "status", "opened_at", "entry_leader_price",
-]
-CLOSE_COLUMNS = [
-    "exit_price", "exit_deviation_pct", "close_fee", "fees_tmn", "pnl_tmn", "status", "close_reason", "closed_at",
+FILL_COLUMNS = [
+    "ts", "exchange", "symbol", "side", "price", "qty", "notional_tmn", "fee_tmn", "liquidity", "reason",
+    "realized_tmn", "inv_qty_after", "inv_cost_after",
 ]
 
 
@@ -69,108 +64,57 @@ class Database:
             return False
 
     # ---- market data
-    async def insert_quotes(self, quotes: list[Quote]) -> None:
-        if not quotes:
+    async def insert_quotes(self, rows: list[tuple[Quote, Decimal | None]]) -> None:
+        """(quote, order-book imbalance) pairs."""
+        if not rows:
             return
-        records = [(q.ts, q.exchange, q.symbol, q.quote_ccy, q.bid, q.ask, q.bid_qty, q.ask_qty, q.exchange_ts)
-                   for q in quotes]
+        records = [(q.ts, q.exchange, q.symbol, q.quote_ccy, q.bid, q.ask, q.bid_qty, q.ask_qty, q.exchange_ts, imb)
+                   for q, imb in rows]
         async with self.pool.acquire() as con:
             await con.copy_records_to_table(
                 "quotes", records=records,
-                columns=["ts", "exchange", "symbol", "quote_ccy", "bid", "ask", "bid_qty", "ask_qty", "exchange_ts"],
+                columns=["ts", "exchange", "symbol", "quote_ccy", "bid", "ask", "bid_qty", "ask_qty", "exchange_ts",
+                         "imbalance"],
             )
 
-    async def insert_signals(self, ts: datetime, opps: list[Opportunity]) -> None:
-        """Flagged follower signals (every value is set for a flagged one)."""
-        records = [(ts, o.symbol, o.exchange, o.side, o.entry_price, o.fair, o.deviation_pct, o.lead_move_pct,
-                    o.expected_net_pct) for o in opps if o.flagged]
-        if not records:
+    async def insert_market_trades(self, trades: list[Trade], received_at: datetime) -> None:
+        if not trades:
             return
+        records = [(t.ts or received_at, received_at, t.exchange, t.symbol, t.price, t.qty, t.key) for t in trades]
         async with self.pool.acquire() as con:
             await con.copy_records_to_table(
-                "signals", records=records,
-                columns=["ts", "symbol", "exchange", "side", "price", "fair", "deviation_pct", "lead_move_pct",
-                         "expected_net_pct"],
+                "market_trades", records=records,
+                columns=["ts", "received_at", "exchange", "symbol", "price", "qty", "trade_key"],
             )
 
-    # ---- paper store (see paper.Store)
-    async def insert_position(self, pos: Position) -> int:
-        cols = ", ".join(POSITION_COLUMNS)
-        params = ", ".join(f"${i}" for i in range(1, len(POSITION_COLUMNS) + 1))
-        values = [getattr(pos, c) for c in POSITION_COLUMNS]
+    # ---- paper store (see mm.Store)
+    async def insert_fill(self, fill: Fill) -> int:
+        cols = ", ".join(FILL_COLUMNS)
+        params = ", ".join(f"${i}" for i in range(1, len(FILL_COLUMNS) + 1))
         async with self.pool.acquire() as con:
-            return await con.fetchval(f"INSERT INTO positions ({cols}) VALUES ({params}) RETURNING id", *values)
+            return await con.fetchval(f"INSERT INTO mm_fills ({cols}) VALUES ({params}) RETURNING id",
+                                      *[getattr(fill, c) for c in FILL_COLUMNS])
 
-    async def close_position(self, pos: Position) -> None:
-        sets = ", ".join(f"{c} = ${i}" for i, c in enumerate(CLOSE_COLUMNS, start=1))
-        values = [getattr(pos, c) for c in CLOSE_COLUMNS]
+    async def load_fills(self) -> list[dict]:
         async with self.pool.acquire() as con:
-            await con.execute(f"UPDATE positions SET {sets} WHERE id = ${len(CLOSE_COLUMNS) + 1}", *values, pos.id)
+            rows = await con.fetch(f"SELECT id, {', '.join(FILL_COLUMNS)} FROM mm_fills ORDER BY id")
+        return [dict(r) for r in rows]
 
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
-                              fees: Decimal, used_margin: Decimal) -> None:
+                              fees: Decimal, inventory: Decimal) -> None:
         async with self.pool.acquire() as con:
             await con.execute(
                 "INSERT INTO equity_snapshots (ts, equity_tmn, realized_tmn, unrealized_tmn, fees_tmn, used_margin_tmn)"
                 " VALUES ($1, $2, $3, $4, $5, $6)",
-                ts, equity, realized, unrealized, fees, used_margin,
+                ts, equity, realized, unrealized, fees, inventory,
             )
-
-    async def load_open_positions(self) -> list[Position]:
-        cols = ["id"] + POSITION_COLUMNS
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(f"SELECT {', '.join(cols)} FROM positions WHERE status = 'open' ORDER BY opened_at")
-        return [Position(**dict(r)) for r in rows]
-
-    async def load_closed_summary(self) -> dict:
-        async with self.pool.acquire() as con:
-            row = await con.fetchrow(
-                """SELECT COALESCE(SUM(pnl_tmn), 0) AS realized, COALESCE(SUM(fees_tmn), 0) AS fees,
-                          COUNT(*) AS count, COUNT(*) FILTER (WHERE pnl_tmn > 0) AS wins,
-                          MIN(opened_at) AS first_opened_at
-                   FROM positions WHERE status = 'closed'"""
-            )
-            per_ex = await con.fetch(
-                "SELECT exchange, SUM(pnl_tmn) AS pnl FROM positions WHERE status = 'closed' GROUP BY exchange"
-            )
-        out = dict(row)
-        out["ex_realized"] = {r["exchange"]: r["pnl"] for r in per_ex}
-        return out
-
-    async def load_quotes_since(self, since, exchanges: list[str]) -> list:
-        """Stored quotes of the given exchanges since `since`, oldest first (for the baseline warm-up)."""
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty FROM quotes "
-                "WHERE ts >= $1 AND exchange = ANY($2::text[]) ORDER BY ts", since, exchanges,
-            )
-        return [Quote(exchange=r["exchange"], symbol=r["symbol"], quote_ccy=r["quote_ccy"], bid=r["bid"],
-                      ask=r["ask"], bid_qty=r["bid_qty"], ask_qty=r["ask_qty"], ts=r["ts"]) for r in rows]
-
-    async def load_last_quotes(self, symbol: str, exchanges: list[str], since) -> list:
-        """Newest stored quote of `symbol` per exchange since `since` (seeds held USDT rates)."""
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT DISTINCT ON (exchange) ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty "
-                "FROM quotes WHERE symbol = $1 AND exchange = ANY($2::text[]) AND ts >= $3 "
-                "ORDER BY exchange, ts DESC", symbol, exchanges, since,
-            )
-        return [Quote(exchange=r["exchange"], symbol=r["symbol"], quote_ccy=r["quote_ccy"], bid=r["bid"],
-                      ask=r["ask"], bid_qty=r["bid_qty"], ask_qty=r["ask_qty"], ts=r["ts"]) for r in rows]
 
     async def reset(self) -> None:
-        """Delete all paper-trading data (positions + equity snapshots). Market data is kept."""
+        """Delete all paper-trading data (fills + equity snapshots). Market data is kept."""
         async with self.pool.acquire() as con:
             async with con.transaction():
-                await con.execute("TRUNCATE positions RESTART IDENTITY")
+                await con.execute("TRUNCATE mm_fills RESTART IDENTITY")
                 await con.execute("TRUNCATE equity_snapshots")
-
-    async def load_recent_closed(self, limit: int) -> list[dict]:
-        async with self.pool.acquire() as con:
-            rows = await con.fetch(
-                "SELECT * FROM positions WHERE status = 'closed' ORDER BY closed_at DESC LIMIT $1", limit
-            )
-        return [dict(r) for r in rows]
 
 
 __all__ = ["Database"]

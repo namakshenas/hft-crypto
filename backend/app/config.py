@@ -144,7 +144,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
     with open(path, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
 
-    locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex,bitpin,tabdeal")
+    locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
     coins = [c.upper() for c in _csv("COINS", "BTC,ETH")]
 
     exchanges: dict[str, ExchangeConfig] = {}

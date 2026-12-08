@@ -8,14 +8,14 @@ Paper **market-making** web app on Iranian (local) crypto exchanges. Every marke
 - **Paper money only.** Never add real order placement or API keys for trading. Spot only: no leverage, no short.
 - Currency: **Toman (TMN)**, formatted only in the frontend, with thousands separators (`12,345,678`); the backend keeps raw `Decimal` values. Prices keep the decimals they really have (`price()` in `lib/format.ts`: Nobitex moves in 0.1-Toman steps, so `14,893.9` is not rounded to `14,894`); PnL, fees and balances are whole Toman (`toman()`).
 - Fetch interval: **10 seconds**.
-- Test capital: **100,000,000 Toman per local exchange** (400M with 4 locals).
+- Test capital: **100,000,000 Toman per local exchange** (300M with the 3 default locals).
 - Keep it simple. No time-series charts and no charting library unless explicitly asked: the UI is live tables, plus one live bar chart on Markets and the score meter on Performance, both plain HTML squares.
 - UI language: **English only, left-to-right (LTR)**. Gregorian dates. No RTL, no Persian text.
 
 ## Exchanges and coins (defined in `.env`)
 Exchange and coin lists are **never hard-coded**. They are read from `.env`:
 ```
-LOCAL_EXCHANGES=nobitex,wallex,bitpin,tabdeal
+LOCAL_EXCHANGES=nobitex,wallex,tabdeal
 COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 ```
 - All markets are Toman markets (`<COIN>IRT` / `<COIN>TMN`).
@@ -25,6 +25,8 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 - GRAM is the former TON (Toncoin). Some exchanges may still list it as `TON`: `symbol_fallbacks` and per-exchange `symbol_map` in `config.yaml`.
 - Not every coin is listed on every exchange. Skip missing pairs; never crash on them.
 - `INTERNATIONAL_EXCHANGES` and `QUOTE_STABLECOIN` from older `.env` files are ignored.
+- **Bitpin** keeps its adapter and `config.yaml` section but is not in the default list (Dec 2026): its books were almost always narrower than the gap needed, so it never quoted and its 100M only diluted the return. Add `bitpin` to `LOCAL_EXCHANGES` to use it.
+- Checked and rejected as replacements: **Saraf** (saraf.app) is a broker with one house price per asset, no public order book and no trade list, so it can't be market-made. **Ramzinex** has public endpoints (`publicapi.ramzinex.com/exchange/api/v1.0/exchange/pairs`, `orderbooks/{pair_id}/buys_sells`, `orderbooks/{pair_id}/trades`; prices in Rial) but answers only Iranian IPs, so it couldn't be tested from outside; not added.
 
 ## Stack
 - Backend: Python 3.12, asyncio, `httpx`, FastAPI. Packages managed with **uv** (never pip): dependencies in `backend/pyproject.toml`, exact versions in `backend/uv.lock` (commit it). Add a package with `cd backend && uv add <pkg>` (`uv add --dev` for test tools).
@@ -47,7 +49,7 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 ## Rate limits (don't get the IP banned)
 - Every request sends `User-Agent: TraderBot/paper-market-maker-1.0 (read-only public market data)`.
 - Per exchange: `request_interval_seconds` (spacing), `max_requests_per_minute` (overall cap), `trade_requests_per_minute` (recent-trades calls; Nobitex allows 60/min on trades, we use 36).
-- Budgets are counted over a rolling 55 s (a minute minus half a tick, so the tick a minute ago has left it) and capped per tick at `rpm × fetch_interval / 60`; the trades budget is also capped by what is left of the overall cap. Worst case 7 ticks fall in one wall-clock minute = 7/6 of the setting: Nobitex trades 42 of 60 allowed, Bitpin 56 of ~60. Keep each setting at most ~85% of the exchange's limit.
+- Budgets are counted over a rolling 55 s (a minute minus half a tick, so the tick a minute ago has left it) and capped per tick at `rpm × fetch_interval / 60`; the trades budget is also capped by what is left of the overall cap. Worst case 7 ticks fall in one wall-clock minute = 7/6 of the setting: Nobitex trades 42 of 60 allowed (Bitpin, when enabled, 56 of ~60). Keep each setting at most ~85% of the exchange's limit.
 - Fetch all books in one call where the exchange allows it. Bitpin has no all-tickers call: books are fetched per coin, stalest first, within its budget; markets that are quoted or hold coin go first, and `reserve` requests are left for their trades calls.
 - HTTP 429: honour `Retry-After` (or Nobitex's JSON `backOff`). Retry once only if the wait is ≤ 3 s; otherwise raise `RateLimited` and send **nothing** to that exchange until the back-off has passed.
 - Trades calls per tick, per exchange, most needed first: markets with quotes out or coin held, then the best new candidates (up to the free quoting slots), then **one** market whose activity is unknown or oldest (so every market gets measured in turn). Only markets whose book gap is already wide enough are measured, so an exchange whose books are all too narrow (often Bitpin) makes no trades calls at all. Markets in their re-entry cooldown are neither candidates nor scanned.
@@ -99,7 +101,7 @@ Each fill is recorded in `mm_fills` with its `liquidity` (maker / taker) and `re
 
 **Where the money is made and lost.** A round trip closed by our ask inside the hold limit never loses (break-even floor); the losses are the forced exits. At the minimum gap a winning round trip earns `min_edge_pct` of one order (~5,000 Toman) while a market exit costs ~40,000, so the strategy only pays where the ask really fills. The risk is adverse selection (a falling market fills the bid and leaves us holding); fees are the biggest lever.
 
-First night on the server (7–8 Dec 2026, 12 h, 619 fills, under the rules before one order per market / the maker exit / the buyer share): −1.05M Toman on 400M. 107 round trips closed by our ask: +1.42M. 53 forced exits: −2.48M (50 timeouts at −39,500 each: the price was only 0.17% under cost at the median, the rest was crossing the gap + taker fee). Round trips with two or more buys lost 934k, with one buy 125k. Wallex lost 1.15M with 55% of the bought Toman force-sold; Tabdeal earned 0.31M (18% forced). About 3–6 of the 48 markets are eligible at a time (Bitpin's books are mostly narrower than the gap needed). Judge any rule change on the Performance page after at least a full day.
+First night on the server (7–8 Dec 2026, 12 h, 619 fills, under the rules before one order per market / the maker exit / the buyer share): −1.05M Toman on 400M (4 exchanges then, Bitpin included). 107 round trips closed by our ask: +1.42M. 53 forced exits: −2.48M (50 timeouts at −39,500 each: the price was only 0.17% under cost at the median, the rest was crossing the gap + taker fee). Round trips with two or more buys lost 934k, with one buy 125k. Wallex lost 1.15M with 55% of the bought Toman force-sold; Tabdeal earned 0.31M (18% forced). About 3–6 of the 48 markets are eligible at a time (Bitpin's books are mostly narrower than the gap needed). Judge any rule change on the Performance page after at least a full day.
 
 **Known weak points** (not rules; decide with data before adding one):
 - No depth check before bidding: the mark and the stop loss walk the bids for our own size, so a thin bid side reads as a loss. (First night: no forced exit came within a minute of its buy.)

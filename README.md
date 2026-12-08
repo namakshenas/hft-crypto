@@ -1,6 +1,6 @@
 # Market Maker (paper)
 
-Paper market making on Iranian exchanges (Nobitex, Wallex, Bitpin, Tabdeal). Every market is one
+Paper market making on Iranian exchanges (Nobitex, Wallex, Tabdeal by default; Bitpin optional). Every market is one
 coin on one exchange, run on its own: the app rests a paper bid and ask one price step inside that
 market's best bid and ask, fills them from the market's own recent trades, and earns the gap after
 maker fees. Only that market's own order book and trades are used: no arbitrage, no comparison

@@ -227,11 +227,12 @@ Both scripts live in the project root and must work on a fresh clone.
 ```
 git clone <repo-url> hft-crypto && cd hft-crypto && sudo bash deploy.sh
 ```
-- Installs Docker Engine + Compose plugin if missing (official Docker apt repo).
+- Installs Docker Engine + Compose plugin if missing: the official Docker apt repo, or, where Docker refuses the server (403 in blocked regions such as Iran), Ubuntu's own `docker.io` + `docker-compose-v2` + `docker-buildx` (Compose falls back to the GitHub release binary, checked against its sha256). A refused repo is never left in apt's sources.
+- Docker Hub images: pulled directly when Docker Hub answers; otherwise through the `https://registry.docker.ir` mirror (`registry-mirrors` in `/etc/docker/daemon.json`, other keys kept; Docker restarted only when it changes). `REGISTRY_MIRROR` in `.env` forces a mirror URL, or `off`.
 - Copies `.env.example` to `.env` if missing and generates a random Postgres password, `ADMIN_PASSWORD` and `SESSION_SECRET` (`run.sh` keeps the `.env.example` defaults).
 - Runs `docker compose -f docker-compose.prod.yml up -d --build`.
 - Prints the server URL at the end, and a newly generated login once.
 
 **Compose and `.env.example`**
 - `docker-compose.prod.yml`: `db`, `backend`, `frontend` (production build, `next start`), all with `restart: unless-stopped` and healthchecks. Only the frontend is exposed, on port 80; it proxies `/api` to the backend. DB data in a named volume. Container logs are rotated (10 MB × 3 per service).
-- `.env.example`: all settings with safe defaults: DB credentials, ports, API URL, the `LOCAL_EXCHANGES` and `COINS` lists, and the four login settings.
+- `.env.example`: all settings with safe defaults: DB credentials, ports, API URL, the `LOCAL_EXCHANGES` and `COINS` lists, the four login settings and `REGISTRY_MIRROR`.

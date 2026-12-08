@@ -27,6 +27,13 @@ To change settings first (coins, exchanges, `HTTP_PORT`, `ADMIN_USERNAME`), clon
 `cp .env.example .env`, edit it, and run `sudo bash deploy.sh`; any default password or secret
 left in it is still replaced. After that, edit `.env` and re-run `deploy.sh` to apply changes.
 
+### Blocked regions
+
+Where Docker refuses the server (download.docker.com and Docker Hub answer 403, e.g. in Iran),
+`deploy.sh` installs Docker from Ubuntu's own packages and pulls the images through the
+`https://registry.docker.ir` mirror. Nothing to set: it checks Docker Hub first and uses the mirror
+only when Docker Hub is blocked. Set `REGISTRY_MIRROR` in `.env` to force another mirror (or `off`).
+
 ### Server size
 
 10 GB of disk is enough. Steady state is about 7 GB: Ubuntu ~4 GB, Docker images ~2.3 GB

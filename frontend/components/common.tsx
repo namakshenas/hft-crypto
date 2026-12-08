@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table } from "@/components/ui/table";
+import { InfoTip } from "@/components/info-tip";
 import { cn } from "@/lib/utils";
 import { signClass, titleCase } from "@/lib/format";
 
@@ -34,10 +35,10 @@ export function Section({ title, description, action, children }: { title: strin
   return (
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-4">
-        <div className="space-y-1">
-          <CardTitle>{title}</CardTitle>
-          {description ? <CardDescription>{description}</CardDescription> : null}
-        </div>
+        <CardTitle className="flex items-center gap-1.5">
+          {title}
+          {description ? <InfoTip label={`About ${title}`}>{description}</InfoTip> : null}
+        </CardTitle>
         {action}
       </CardHeader>
       <CardContent className="overflow-x-auto">{children}</CardContent>
@@ -49,10 +50,14 @@ export function Waiting({ what = "data" }: { what?: string }) {
   return <div className="py-10 text-center text-sm text-muted-foreground">Waiting for {what}…</div>;
 }
 
-export function PageTitle({ title, children }: { title: string; children?: React.ReactNode }) {
+/** The page heading; `info` goes into the (i) next to it, `children` (status, buttons) beside it. */
+export function PageTitle({ title, info, children }: { title: string; info?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3">
-      <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+        {title}
+        {info ? <InfoTip label={`About ${title}`}>{info}</InfoTip> : null}
+      </h1>
       {children}
     </div>
   );

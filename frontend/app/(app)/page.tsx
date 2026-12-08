@@ -41,11 +41,10 @@ export default function LivePricesPage() {
 
   return (
     <>
-      <PageTitle title="Live prices">
-        <span className="text-xs text-muted-foreground">
-          Toman. Each coin on each exchange is its own market; nothing is compared across exchanges. Updates every {meta.fetch_interval_seconds} s.
-        </span>
-      </PageTitle>
+      <PageTitle
+        title="Live prices"
+        info={<>Toman. Each coin on each exchange is its own market; nothing is compared across exchanges. Updates every {meta.fetch_interval_seconds} s.</>}
+      />
       <Section
         title="Order books"
         description={<>Best bid (top) and ask (bottom), the book&apos;s own gap (green when it is at least the gap a quote needs on that exchange: 2 maker fees + edge), and its imbalance over the top {meta.mm.imbalance_levels} levels (+1 all buyers, −1 all sellers).</>}

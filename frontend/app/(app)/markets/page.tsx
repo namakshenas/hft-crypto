@@ -120,12 +120,13 @@ export default function MarketsPage() {
 
   return (
     <>
-      <PageTitle title="Markets">
-        <span className="max-w-3xl text-xs text-muted-foreground">
+      <PageTitle
+        title="Markets"
+        info={<>
           Every market is one coin on one exchange, run on its own (its own book and its own trades). Quotes sit one price step inside
           the best bid and ask, {toman(mm.order_size_tmn)} TMN each, and are renewed every {meta.fetch_interval_seconds} s.
-        </span>
-      </PageTitle>
+        </>}
+      />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Quoting now" value={quoting.length} sub={`of ${markets.length} markets`} />

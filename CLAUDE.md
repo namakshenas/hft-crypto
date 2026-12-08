@@ -131,7 +131,7 @@ Schema in one `backend/schema.sql`, applied by the backend at every startup with
 - Old strategy tables (`opportunities`, `signals`, `positions`, `positions_hedged`) are no longer created; a database upgraded from the arbitrage / follower versions keeps them untouched. Nothing reads or writes them.
 
 ## Frontend (minimal)
-All pages sit behind the login. Built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner):
+All pages sit behind the login. Built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner). The explanation of a page or card sits in a small (i) **info tip** next to its title (`PageTitle info=…`, `Section description=…`; `InfoTip` in `components/info-tip.tsx`, a Radix popover: opens on hover with a mouse, on tap on phones, from the keyboard), never as a paragraph under it:
 1. **Live prices** → **Order books**: coin × local exchange grid (a `GridTable`, see Table lines; sticky Coin column): per exchange best bid / ask, the book's own gap (green when it is at least the gap needed there) and its imbalance.
 2. **Markets**, top to bottom:
    - stats (quoting now, eligible, markets whose gap pays the fees, fills);
@@ -158,7 +158,7 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
 - **Ages ("5s ago") use the server's clock, not the browser's**: `useNow()` returns the browser time plus the offset measured from the `clock` event. With the browser's own clock, a browser that runs behind the server shows "0s ago" everywhere for ever (it looks frozen while it is live). Clock times (`dateTime()`) are still shown in the viewer's time zone.
 
 ### Login
-- A simple login page (`/login`): the name **depocrypt**, the tagline "the real high frequency trading crypto bot-trading" running right to left (`Marquee` in `app/login/page.tsx`, CSS in `globals.css`; static under `prefers-reduced-motion`), then username + password. One user, defined in `.env`:
+- The login page (`/login`, `app/login/page.tsx`) is a small, still landing page in two halves (stacked under 768 px): left, the name **depocrypt**, username + password and "Paper money only"; right (dark), the tagline "the real high frequency trading crypto bot-trading" as the headline, one line on what the app does, a static picture of squares like the Markets bar chart, and three short facts. No animation, no images, no exchange or coin names (the lists come from the backend, which needs a login). One user, defined in `.env`:
   ```
   ADMIN_USERNAME=admin
   ADMIN_PASSWORD=change-me
@@ -167,7 +167,7 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
   ```
 - Backend: `POST /api/auth/login` checks credentials (constant-time compare) and sets an **httpOnly, SameSite=Lax** signed session cookie (`Secure` when served over HTTPS). `POST /api/auth/logout` clears it. Limit login attempts (5 per minute per IP).
 - **Every** other API route and the SSE stream require a valid session (401 otherwise). Only `/api/auth/*` and `/api/health` are public.
-- Frontend: Next.js middleware redirects unauthenticated users to `/login`; a logout button sits in the header. Built with shadcn Card, Input, Label, Button; shows an error on wrong credentials.
+- Frontend: Next.js middleware redirects unauthenticated users to `/login`; a logout button sits in the header. Built with shadcn Input, Label, Button; shows an error on wrong credentials.
 
 ### Table lines
 - Grid tables (a coin × exchange matrix such as Order books, or any table with grouped columns) show **every line**: the outer frame including the **top line**, a line under every header and body row, and a vertical line between column groups (each exchange) and after the sticky first column.

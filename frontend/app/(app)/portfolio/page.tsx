@@ -198,13 +198,15 @@ export default function PortfolioPage() {
 
   return (
     <>
-      <PageTitle title="Paper portfolio">
-        <span className="max-w-3xl text-xs text-muted-foreground">
+      <PageTitle
+        title="Paper portfolio"
+        info={<>
           Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
           {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; it is sold at
           market after {mm.inventory_hard_exit_minutes} min or at a {num(mm.stop_loss_pct, 1)}% loss
           {mm.reentry_cooldown_minutes ? <>. After a forced exit that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
-        </span>
+        </>}
+      >
         <ResetButton />
       </PageTitle>
 

@@ -63,7 +63,7 @@ function sections(m: Meta) {
 
   const quoting: Row[] = [
     { label: "Where quotes sit", value: "1 step inside",
-      help: "Our bid = best bid + one price step, our ask = best ask − one price step (the step is the smallest increment seen in that book). Nothing ahead of us in the queue, so the market's next sellers / buyers meet our quotes first. The ask never rests below break-even (cost + buy fee + sell fee); losing exits are left to the max hold time and the stop loss." },
+      help: "Our bid = best bid + one price step, our ask = best ask − one price step (the step is the smallest increment seen in that book). Nothing ahead of us in the queue, so the market's next sellers / buyers meet our quotes first. Inside the hold limit the ask never rests below break-even (cost + buy fee + sell fee); losing exits are left to the hold limits and the stop loss." },
     { label: "Minimum edge", key: "mm.min_edge_pct", value: pct(mm.min_edge_pct, 2, false),
       help: <>A market is quoted only when the gap our quotes capture (our ask − our bid) is at least 2 maker fees (buy + sell) + this. With the fees below that is the &quot;gap needed&quot; per exchange.</> },
     { label: "Widest book", key: "mm.max_spread_pct", value: pct(mm.max_spread_pct, 1, false),
@@ -136,12 +136,13 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageTitle title="Settings">
-        <span className="max-w-3xl text-xs text-muted-foreground">
+      <PageTitle
+        title="Settings"
+        info={<>
           Read-only. To change a value, edit <span className="font-mono">backend/config.yaml</span> (exchange and coin lists:{" "}
           <span className="font-mono">.env</span>) and restart; on the server, <span className="font-mono">git pull &amp;&amp; sudo bash deploy.sh</span>.
-        </span>
-      </PageTitle>
+        </>}
+      />
 
       <Section title="Quoting" description="Paper market making, spot. Every market is one coin on one exchange, quoted from its own order book only.">
         <SettingsTable rows={s.quoting} />

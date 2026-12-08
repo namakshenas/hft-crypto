@@ -112,16 +112,23 @@ export default function PerformancePage() {
 
   return (
     <>
-      <PageTitle title="Performance">
-        <span className="max-w-3xl text-xs text-muted-foreground">
-          {p.started_at ? <>Paper trading since {dateTime(p.started_at)} ({duration(Number(p.hours) * 3600)}), {p.fills} fills. </> : <>No fills yet. </>}
-          As of {time(p.as_of)}, refreshed every minute. A summary of the past of a paper model, not a forecast.
+      <PageTitle
+        title="Performance"
+        info="Measured from the first fill, refreshed every minute. A summary of the past of a paper model, not a forecast."
+      >
+        <span className="text-xs text-muted-foreground">
+          {p.started_at ? <>Since {dateTime(p.started_at)} ({duration(Number(p.hours) * 3600)}), {p.fills} {p.fills === 1 ? "fill" : "fills"} · </> : <>No fills yet · </>}
+          as of {time(p.as_of)}
         </span>
       </PageTitle>
 
       <Section
         title="Overall performance"
-        description="One score from 0 to 100, built from the four numbers below. 50 is break-even: under it the simulation loses money, over it it earns."
+        description={<>
+          One score from 0 to 100, built from the four numbers below. 50 is break-even: under it the simulation loses money, over it it earns.
+          Each number is rated on a straight line from 0 to 100 between the two values shown; the score is their weighted mean. A number
+          without enough data is left out until it has it.
+        </>}
       >
         <div className="space-y-5">
           <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
@@ -131,10 +138,6 @@ export default function PerformancePage() {
           </div>
           <ScoreMeter score={score} />
           <Ratings p={p} />
-          <p className="text-xs text-muted-foreground">
-            Each number is rated on a straight line from 0 to 100 between the two values shown; the score is their weighted mean. A number
-            without enough data is left out until it has it.
-          </p>
         </div>
       </Section>
 

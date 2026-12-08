@@ -1,11 +1,18 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { Fill, Meta, Snapshot } from "@/lib/types";
 import { price, titleCase, toman } from "@/lib/format";
 
 type Conn = "connecting" | "live" | "reconnecting";
+
+const RECONNECT_MS = 3000;   // between our own attempts to reopen a stream the browser gave up on
+
+/** Server clock minus this browser's clock, in ms (from the stream's `clock` event). Ages like
+ *  "5s ago" compare server timestamps with "now": with the browser's own clock, a browser that
+ *  runs behind the server would show "0s ago" for ever, and one that runs ahead would add its lead. */
+let clockOffset = 0;
 
 interface LiveState {
   meta: Meta | null;
@@ -48,46 +55,66 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
   const [lastMessageAt, setLastMessageAt] = useState<number | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-
-  useEffect(() => {
-    apiFetch<Meta>("/api/meta").then(setMeta).catch(() => {});
-  }, []);
 
   useEffect(() => {
     let closed = false;
-    const es = new EventSource("/api/stream");
-    esRef.current = es;
-    es.addEventListener("open", () => setConn("live"));
-    es.addEventListener("snapshot", (e) => {
-      setSnapshot(JSON.parse((e as MessageEvent).data));
-      setLastMessageAt(Date.now());
-      setConn("live");
-    });
-    es.addEventListener("fill", (e) => fillToast(JSON.parse((e as MessageEvent).data)));
-    es.addEventListener("logout", () => toLogin());
-    es.addEventListener("error", () => {
-      if (closed) return;
-      setConn("reconnecting");
-      // EventSource can't see status codes: ask the backend whether the session is still valid.
-      fetch("/api/auth/me", { cache: "no-store" }).then((r) => {
-        if (r.status === 401) toLogin();
-      }).catch(() => {});
-    });
+    let es: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      const source = new EventSource("/api/stream");
+      es = source;
+      source.addEventListener("open", () => {
+        setConn("live");
+        // also after a reconnect: a restarted backend may run with other settings
+        apiFetch<Meta>("/api/meta").then(setMeta).catch(() => {});
+      });
+      source.addEventListener("clock", (e) => {
+        const server = new Date(JSON.parse((e as MessageEvent).data).now).getTime();
+        if (Number.isFinite(server)) clockOffset = server - Date.now();
+      });
+      source.addEventListener("snapshot", (e) => {
+        setSnapshot(JSON.parse((e as MessageEvent).data));
+        setLastMessageAt(Date.now());
+        setConn("live");
+      });
+      source.addEventListener("fill", (e) => fillToast(JSON.parse((e as MessageEvent).data)));
+      source.addEventListener("logout", () => toLogin());
+      source.addEventListener("error", () => {
+        if (closed) return;
+        setConn("reconnecting");
+        // EventSource can't see status codes: ask the backend whether the session is still valid.
+        fetch("/api/auth/me", { cache: "no-store" }).then((r) => {
+          if (r.status === 401) toLogin();
+        }).catch(() => {});
+        // After a dropped connection the browser retries by itself. After an HTTP error (the proxy
+        // answers 502 while the backend restarts, e.g. during a deploy) it gives up for good and
+        // closes the stream: then open a new one ourselves, until one stays up.
+        if (source.readyState === EventSource.CLOSED && retry === null) {
+          retry = setTimeout(() => {
+            retry = null;
+            if (!closed) connect();
+          }, RECONNECT_MS);
+        }
+      });
+    };
+    connect();
     return () => {
       closed = true;
-      es.close();
+      if (retry !== null) clearTimeout(retry);
+      es?.close();
     };
   }, []);
 
   return <LiveContext.Provider value={{ meta, snapshot, conn, lastMessageAt }}>{children}</LiveContext.Provider>;
 }
 
-/** Re-renders every `ms` so "x seconds ago" labels stay current. */
+/** The current time on the server's clock (ms); re-renders every `ms` so "x seconds ago" labels
+ *  stay current. Only for ages of server timestamps, not for showing a clock time. */
 export function useNow(ms = 1000): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now() + clockOffset);
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms);
+    const id = setInterval(() => setNow(Date.now() + clockOffset), ms);
     return () => clearInterval(id);
   }, [ms]);
   return now;

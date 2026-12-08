@@ -266,7 +266,8 @@ async def status():
 
 @private.get("/stream")
 async def stream(request: Request, session: dict = Depends(require_session)):
-    """Server-Sent Events: `snapshot` every tick, `fill` on every paper fill."""
+    """Server-Sent Events: `clock` once (this server's time, so the page can show ages that don't
+    depend on the viewer's own clock), `snapshot` every tick, `fill` on every paper fill."""
     c = collector()
     expires = int(session["exp"])
     q = hub.subscribe()
@@ -274,6 +275,7 @@ async def stream(request: Request, session: dict = Depends(require_session)):
     async def events():
         try:
             yield "retry: 3000\n\n"
+            yield f"event: clock\ndata: {dumps({'now': datetime.now(timezone.utc)})}\n\n"
             yield f"event: snapshot\ndata: {c.snapshot_json or dumps(c.build_snapshot())}\n\n"
             while True:
                 if await request.is_disconnected():

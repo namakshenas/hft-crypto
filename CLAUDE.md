@@ -142,6 +142,11 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
 
 No charting library unless explicitly asked (the bar chart and the score meter are plain HTML/CSS squares).
 
+### Live stream
+- `LiveProvider` (`components/live-provider.tsx`) holds one `EventSource` on `/api/stream` for all pages. Events: `clock` (once per connection: the server's time), `snapshot` (every tick), `fill`, `logout`.
+- **It must survive a backend restart** (every deploy restarts it). The browser retries a dropped connection by itself, but after an HTTP error (the proxy answers 502 while the backend is down) it closes the stream for good: then the provider opens a new one every 3 s until one stays up, and loads `/api/meta` again on every open. Never leave a closed stream without a retry: the page would show the last tick for ever with "reconnecting".
+- **Ages ("5s ago") use the server's clock, not the browser's**: `useNow()` returns the browser time plus the offset measured from the `clock` event. With the browser's own clock, a browser that runs behind the server shows "0s ago" everywhere for ever (it looks frozen while it is live). Clock times (`dateTime()`) are still shown in the viewer's time zone.
+
 ### Login
 - A simple login page (`/login`) with username + password. One user, defined in `.env`:
   ```

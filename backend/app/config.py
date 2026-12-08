@@ -52,15 +52,17 @@ class ExchangeConfig:
 class MMConfig:
     """Market making, one exchange and one coin at a time (see mm.py). No other exchange is used."""
     order_size_tmn: Decimal             # Toman per quote
-    max_inventory_tmn: Decimal          # coin held per market, at cost
+    max_inventory_tmn: Decimal          # coin held per market, at cost (one order: no adding to it)
     min_edge_pct: Decimal               # captured gap must be >= 2 maker fees + this
     max_spread_pct: Decimal             # a wider book is treated as dead
     min_trades_per_minute: Decimal      # the market's own trades: quiet markets are skipped
+    min_buyer_share_pct: Decimal        # buyer-started share of its own trades; below it: no bid (0 = off)
     activity_window_minutes: int
     imbalance_levels: int               # book levels per side for the imbalance
     imbalance_pull: Decimal             # |imbalance| >= this: no quote on the side it runs against
     max_quoted_markets: int             # per exchange (an exchange can set its own)
-    inventory_max_hold_minutes: int     # then sell at market (taker)
+    inventory_max_hold_minutes: int     # then the ask may go below break-even (a maker exit)
+    inventory_hard_exit_minutes: int    # then sell at market (taker)
     stop_loss_pct: Decimal              # unrealized loss, % of inventory cost: sell at market
     depth_levels: int                   # book levels kept from each fetch
     reentry_cooldown_minutes: int = 10  # no new bid on a market this long after a forced exit
@@ -175,17 +177,21 @@ def load_settings(config_path: Path | None = None) -> Settings:
     paper = PaperConfig(starting_capital_tmn=capital, capital_split=split)
 
     m = cfg.get("mm") or {}
+    hold_minutes = int(m.get("inventory_max_hold_minutes", 30))
     mm = MMConfig(
         order_size_tmn=D(m.get("order_size_tmn", 5_000_000)),
-        max_inventory_tmn=D(m.get("max_inventory_tmn", 15_000_000)),
+        max_inventory_tmn=D(m.get("max_inventory_tmn", 5_000_000)),
         min_edge_pct=D(m.get("min_edge_pct", "0.1")),
         max_spread_pct=D(m.get("max_spread_pct", "3")),
         min_trades_per_minute=D(m.get("min_trades_per_minute", "0.5")),
+        min_buyer_share_pct=D(m.get("min_buyer_share_pct", "40")),
         activity_window_minutes=int(m.get("activity_window_minutes", 10)),
         imbalance_levels=int(m.get("imbalance_levels", 5)),
         imbalance_pull=D(m.get("imbalance_pull", "0.6")),
         max_quoted_markets=int(m.get("max_quoted_markets", 3)),
-        inventory_max_hold_minutes=int(m.get("inventory_max_hold_minutes", 30)),
+        inventory_max_hold_minutes=hold_minutes,
+        # never before the maker phase starts: equal values = sell at market straight away
+        inventory_hard_exit_minutes=max(hold_minutes, int(m.get("inventory_hard_exit_minutes", 60))),
         stop_loss_pct=D(m.get("stop_loss_pct", "2")),
         depth_levels=int(m.get("depth_levels", 20)),
         reentry_cooldown_minutes=int(m.get("reentry_cooldown_minutes", 10)),

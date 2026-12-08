@@ -44,7 +44,7 @@ def client():
 def test_routes_require_session(client):
     assert client.get("/api/health").status_code == 200
     for path in ["/api/meta", "/api/prices", "/api/markets", "/api/portfolio", "/api/status",
-                 "/api/snapshot", "/api/stream", "/api/paper/fills.xlsx"]:
+                 "/api/snapshot", "/api/stream", "/api/paper/fills.xlsx", "/api/performance"]:
         assert client.get(path).status_code == 401, path
 
 
@@ -108,3 +108,13 @@ def test_fills_export_downloads_an_xlsx(client):
     assert r.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert r.headers["content-disposition"].startswith('attachment; filename="fills-')
     assert load_workbook(BytesIO(r.content))["Fills"]["B1"].value == "Time (UTC+03:30)"
+
+
+def test_performance_needs_fills_before_it_gives_a_score(client):
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password"}).status_code == 200
+    r = client.get("/api/performance")
+    assert r.status_code == 200
+    p = r.json()
+    assert p["score"] is None and p["band"] is None and p["fills"] == 0
+    assert p["starting_capital"] == "400000000" and p["net_pnl"] == "0"
+    assert [x["key"] for x in p["ratings"]] == ["return_per_day_pct", "profit_factor", "sharpe", "max_drawdown_pct"]

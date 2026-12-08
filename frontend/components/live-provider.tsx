@@ -35,7 +35,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
 function fillToast(f: Fill) {
   const what = `${f.side === "buy" ? "Bought" : "Sold"} ${f.symbol} on ${titleCase(f.exchange)}`;
-  const how = f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")}, at market`;
+  const how = f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")}, ${f.liquidity === "maker" ? "by our ask" : "at market"}`;
   const description = `${toman(f.notional_tmn)} TMN at ${price(f.price)} (${how})` +
     (f.side === "sell" ? ` · PnL ${toman(f.realized_tmn, { sign: true })} TMN` : "");
   if (f.side === "buy") toast.info(what, { description });

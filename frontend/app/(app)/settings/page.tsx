@@ -70,6 +70,8 @@ function sections(m: Meta) {
       help: "A book whose own gap is wider than this is treated as a dead market and not quoted." },
     { label: "Minimum activity", key: "mm.min_trades_per_minute", value: `${num(mm.min_trades_per_minute, 1)} / min`,
       help: <>Fills need trades. A market is quoted only when it has at least this many of its own trades per minute, counted over {mm.activity_window_minutes} min (<span className="font-mono">mm.activity_window_minutes</span>) from the exchange&apos;s recent-trades list.</> },
+    { label: "Minimum buyer share", key: "mm.min_buyer_share_pct", value: Number(mm.min_buyer_share_pct) > 0 ? pct(mm.min_buyer_share_pct, 0, false) : "off",
+      help: "Our ask is filled by buyers. Each of a market's own recent trades is read as started by a buyer (its price is above the trade before it) or by a seller (below it). While buyers started less than this share, the market gets no bid: sellers dominate, so the bid would fill and the ask would not. Needs at least 4 trades with a known side." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,
       help: "Default for each exchange (an exchange can set its own, see the table below). The eligible markets with the best (captured gap − fees) × trades per minute get a bid. Each needs a recent-trades call every tick." },
     { label: "Imbalance pull", key: "mm.imbalance_pull", value: `±${num(mm.imbalance_pull, 2)}`,
@@ -89,13 +91,15 @@ function sections(m: Meta) {
 
   const risk: Row[] = [
     { label: "Coin per market", key: "mm.max_inventory_tmn", value: toman(mm.max_inventory_tmn),
-      help: "At most this much coin (at cost) per market. Once less than half an order fits under it, there is no new bid." },
-    { label: "Max holding time", key: "mm.inventory_max_hold_minutes", value: `${mm.inventory_max_hold_minutes} min`,
-      help: "Coin held this long (since the market went from nothing to holding) is sold at market: walking the bids, taker fee." },
+      help: "At most this much coin (at cost) per market. Once less than half an order fits under it, there is no new bid. Equal to the quote size: a market that holds its order is not bought again until it is sold." },
+    { label: "Hold limit", key: "mm.inventory_max_hold_minutes", value: `${mm.inventory_max_hold_minutes} min`,
+      help: "Coin held this long (since the market went from nothing to holding) is sold out: no new bid, and its ask follows the best ask even below break-even. Still a maker sale, so it saves crossing the gap and the taker fee." },
+    { label: "Hard limit", key: "mm.inventory_hard_exit_minutes", value: `${mm.inventory_hard_exit_minutes} min`,
+      help: "Coin still held this long is sold at market: walking the bids, taker fee. Equal to the hold limit = straight to the market sale." },
     { label: "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
       help: "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%." },
     { label: "Re-entry cooldown", key: "mm.reentry_cooldown_minutes", value: mm.reentry_cooldown_minutes ? `${mm.reentry_cooldown_minutes} min` : "off",
-      help: "After a forced exit (max holding time or stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
+      help: "After a forced exit (a sale below break-even after the hold limit, the hard limit or the stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
   ];
 
   const capital: Row[] = [

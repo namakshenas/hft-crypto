@@ -4,12 +4,13 @@ Test settings: maker 0.2%, taker 0.25% -> a market needs a captured gap >= 2 x 0
 Book used below: bid 99,900 / ask 100,500 (price step 1) -> our bid 99,901, our ask 100,499,
 captured (100,499 - 99,901) / 100,200 = 0.597%.
 """
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 
 from app.adapters.base import Trade
 from app.book import fill_for_qty, imbalance, price_step, spread_pct
-from app.mm import MarketMaker, MemoryStore
+from app.mm import MarketMaker, MemoryStore, buyer_seller_counts
 
 from .conftest import T0, q
 
@@ -26,7 +27,8 @@ def tr(key, price, qty, t, ex=EX, coin=COIN):
 
 
 def history(t, n=10, ex=EX, coin=COIN):
-    """n trades over the last minutes, priced inside the gap (they fill nothing): ~1 trade/min."""
+    """n trades over the last minutes, priced inside the gap (they fill nothing): ~1 trade/min.
+    All at the mid, so they say nothing about buyers or sellers dominating."""
     return [tr(f"h{i}", 100200, "0.01", t - timedelta(seconds=50 * i), ex, coin) for i in range(n)]
 
 
@@ -161,8 +163,20 @@ async def test_market_exit_on_timeout_and_stop_loss(settings):
     await e.on_tick({KEY: book(t=t1)}, {KEY: history(T0) + [tr("s1", 99900, 100, t1)]}, t1)
     m = e.markets[KEY]
     qty = m.inv_qty
+    # past the hold limit (30 min): no market sell yet and no new bid; the ask still pays, so it
+    # stays an ordinary quote
     t2 = T0 + timedelta(minutes=30, seconds=10)
-    ev = await e.on_tick({KEY: book(t=t2)}, {KEY: history(T0)}, t2)
+    hist = history(t2) + [tr("s1", 99900, 100, t1)]
+    assert await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2) == []
+    assert m.bid is None and (m.ask.price, m.ask.reason) == (D("100499"), "quote")
+    assert m.status == "selling inventory (held over 30 min: no new bid)"
+    # buyers heavy would pull an ordinary ask; past the hold limit it stays out
+    t2b = t2 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t2b, bq=20)}, {KEY: hist}, t2b)
+    assert m.ask is not None and m.ask.price == D("100499")
+    # past the hard limit (60 min): everything is sold at market, taker fee
+    t3 = T0 + timedelta(minutes=60, seconds=10)
+    ev = await e.on_tick({KEY: book(t=t3)}, {KEY: hist}, t3)
     assert [(x["reason"], x["liquidity"], x["price"]) for x in ev] == [("timeout", "taker", fill_for_qty(
         book().bid_levels, qty, D("99900")))]
     assert ev[0]["fee_tmn"] == ev[0]["price"] * qty * D("0.0025") and m.inv_qty == 0
@@ -172,7 +186,7 @@ async def test_market_exit_on_timeout_and_stop_loss(settings):
     await e.on_tick({KEY: book(t=t1)}, {KEY: history(T0) + [tr("s1", 99900, 100, t1)]}, t1)
     t2 = T0 + timedelta(seconds=20)
     ev = await e.on_tick({KEY: book(bid=97500, ask=98000, t=t2)}, {KEY: history(T0)}, t2)   # -2.4%
-    # the crash traded through our resting bid first (filled again: adverse selection), then the
+    # (test config: up to 3 orders held per market) the crash traded through our resting bid first (filled again: adverse selection), then the
     # stop loss sells everything at market
     assert [(x["side"], x["reason"]) for x in ev] == [("buy", "quote"), ("sell", "stop_loss")]
     assert ev[1]["qty"] == ev[1]["inv_qty_after"] + ev[1]["qty"] and e.markets[KEY].inv_qty == 0
@@ -326,3 +340,98 @@ async def test_no_bid_right_after_a_stop_loss_until_the_cooldown_ends(settings):
     t4 = T0 + timedelta(minutes=10, seconds=30)
     await e.on_tick({KEY: book(t=t4)}, {KEY: history(t4)}, t4)
     assert m.bid is not None
+
+
+# ---------------------------------------------------------------- rules from the first live night
+
+async def test_one_order_per_market_no_buying_more_of_what_is_held(settings):
+    one = replace(settings, mm=replace(settings.mm, max_inventory_tmn=D("5000000")))
+    e = engine(one)
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 10, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)             # a small partial fill: 10 coin
+    # topped up to one order, not a second full one
+    assert m.inv_cost == D("999010") and m.bid.qty == (D("5000000") - D("999010")) / D("99901")
+    t2 = T0 + timedelta(seconds=20)
+    hist += [tr("s2", 99900, 1000, t2)]
+    await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)             # the rest fills: one order held
+    assert m.inv_cost == D("5000000")
+    assert m.bid is None and m.status == "selling inventory (inventory full)"
+    # sellers keep hitting the bids: nothing more is bought
+    t3 = T0 + timedelta(seconds=30)
+    ev = await e.on_tick({KEY: book(t=t3)}, {KEY: hist + [tr("s3", 99900, 1000, t3)]}, t3)
+    assert ev == [] and m.inv_cost == D("5000000")
+
+
+async def test_past_the_hold_limit_the_ask_sells_below_break_even_as_a_maker(settings):
+    store = MemoryStore()
+    e = MarketMaker(settings, store, settings.local_exchanges)
+    await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)             # bought 5M at 99,901
+    m = e.markets[KEY]
+    qty = m.inv_qty
+    low = dict(bid=99500, ask=99950)                                # the market slipped ~0.4%
+    t2 = T0 + timedelta(minutes=29)
+    await e.on_tick({KEY: book(t=t2, **low)}, {KEY: hist}, t2)
+    assert (m.ask.price, m.ask.reason) == (D("100302"), "quote")    # before the limit: break-even floor
+    t3 = T0 + timedelta(minutes=30, seconds=10)
+    assert await e.on_tick({KEY: book(t=t3, **low)}, {KEY: hist}, t3) == []      # no market sell
+    assert (m.ask.price, m.ask.reason) == (D("99949"), "timeout") and m.bid is None
+    assert m.status == "selling inventory (held over 30 min: ask below break-even)"
+    # a buyer lifts it: a maker sale at our ask, not a taker sale into the bids
+    t4 = t3 + timedelta(seconds=10)
+    ev = await e.on_tick({KEY: book(t=t4, **low)}, {KEY: hist + [tr("b1", 99950, 1000, t4)]}, t4)
+    assert [(x["side"], x["reason"], x["liquidity"], x["price"]) for x in ev] == [("sell", "timeout", "maker", D("99949"))]
+    sell = D("99949") * qty
+    assert ev[0]["fee_tmn"] == sell * D("0.002")
+    assert ev[0]["realized_tmn"] == sell - D("5000000") - sell * D("0.002") - D("10000") < 0
+    at_market = D("99500") * qty * (1 - D("0.0025")) - D("5000000") - D("10000")
+    assert ev[0]["realized_tmn"] - at_market > D("24000")          # ~0.5% of 5M saved against the bids
+    # a forced exit all the same: no bid during the cooldown, also after a restart
+    assert m.inv_qty == 0 and m.bid is None and m.cooldown_reason == "timeout"
+    again = MarketMaker(settings, store, settings.local_exchanges)
+    await again.restore()
+    assert again.markets[KEY].cooldown_until == m.cooldown_until == t4 + timedelta(minutes=10)
+
+
+def flow(prices, t, newest_first=True):
+    """One trade a minute at `prices` (oldest first), listed the way an exchange would."""
+    n = len(prices)
+    seq = [tr(f"f{i}", p, "0.01", t - timedelta(seconds=50 * (n - 1 - i))) for i, p in enumerate(prices)]
+    return seq[::-1] if newest_first else seq
+
+
+def test_buyers_and_sellers_are_told_apart_by_the_tick_rule():
+    start = T0 - timedelta(minutes=10)
+    # oldest first: 100,300 is above the mid (buyer); up = buyer, down = seller, same = as before
+    prices = [100300, 100100, 100100, 100400, 100400, 100150]
+    assert buyer_seller_counts(flow(prices, T0), D("100200"), start) == (3, 3)
+    assert buyer_seller_counts(flow(prices, T0, newest_first=False), D("100200"), start) == (3, 3)
+    # only the trades inside the window count (the older ones still give the direction)
+    assert buyer_seller_counts(flow(prices, T0), D("100200"), T0 - timedelta(seconds=120)) == (2, 1)
+    # one price, at the mid or without a book: no side; without trade times: no order
+    assert buyer_seller_counts(flow([100200] * 5, T0), D("100200"), start) == (0, 0)
+    assert buyer_seller_counts(flow([100300] * 5, T0), None, start) == (0, 0)
+    assert buyer_seller_counts([replace(t, ts=None) for t in flow(prices, T0)], D("100200"), start) == (0, 0)
+
+
+async def test_no_bid_where_sellers_dominate_the_trades(settings):
+    e = engine(settings)
+    falling = flow([100290 - 10 * i for i in range(10)], T0)        # 1 buyer (above the mid), 9 sellers
+    await e.on_tick({KEY: book()}, {KEY: falling}, T0)
+    m = e.markets[KEY]
+    assert m.activity == D("1") and m.buyer_share == D("10")
+    assert m.bid is None and m.status == "sellers dominate: buyers started 10% of the trades"
+    assert not e.markets_view({KEY: book()})[0]["eligible"]
+    assert e.trade_requests({KEY: book()}, T0)[EX] == [COIN]        # still measured again in its turn
+    # both sides trade again: 5 of 10 started by buyers -> bid
+    t1 = T0 + timedelta(minutes=11)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: flow([100150, 100250] * 5, t1)}, t1)
+    assert m.buyer_share == D("50") and m.bid is not None
+    # the filter can be switched off
+    off = engine(replace(settings, mm=replace(settings.mm, min_buyer_share_pct=D("0"))))
+    await off.on_tick({KEY: book()}, {KEY: falling}, T0)
+    assert off.markets[KEY].bid is not None

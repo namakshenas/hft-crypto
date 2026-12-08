@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import asyncpg
@@ -108,6 +108,16 @@ class Database:
                 " VALUES ($1, $2, $3, $4, $5, $6)",
                 ts, equity, realized, unrealized, fees, inventory,
             )
+
+    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
+        """The last equity of every `bucket_minutes` bucket from `since` on, oldest first."""
+        async with self.pool.acquire() as con:
+            rows = await con.fetch(
+                "SELECT time_bucket($1::interval, ts) AS bucket, last(equity_tmn, ts) AS equity"
+                " FROM equity_snapshots WHERE ts >= $2 GROUP BY bucket ORDER BY bucket",
+                timedelta(minutes=bucket_minutes), since,
+            )
+        return [(r["bucket"], r["equity"]) for r in rows]
 
     async def reset(self) -> None:
         """Delete all paper-trading data (fills + equity snapshots). Market data is kept."""

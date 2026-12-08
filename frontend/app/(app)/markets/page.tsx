@@ -68,7 +68,7 @@ function QuotingTable({ rows }: { rows: MarketRow[] }) {
   );
 }
 
-function AllMarkets({ rows, now }: { rows: MarketRow[]; now: number }) {
+function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; minBuyers: number }) {
   return (
     <Table>
       <TableHeader>
@@ -78,6 +78,7 @@ function AllMarkets({ rows, now }: { rows: MarketRow[]; now: number }) {
           <TableHead className="text-right">Captured / needed</TableHead>
           <TableHead className="text-right">Imbalance</TableHead>
           <TableHead className="text-right">Trades/min</TableHead>
+          <TableHead className="text-right" title="Share of the market's own recent trades started by a buyer (those fill our ask)">Buyers</TableHead>
           <TableHead>Measured</TableHead>
           <TableHead>Eligible</TableHead>
           <TableHead>Status</TableHead>
@@ -93,6 +94,9 @@ function AllMarkets({ rows, now }: { rows: MarketRow[]; now: number }) {
             </TableCell>
             <TableCell className="num"><Imb v={m.imbalance} /></TableCell>
             <TableCell className="num">{m.activity === null ? "—" : num(m.activity, 2)}</TableCell>
+            <TableCell className={cn("num", m.buyer_share_pct !== null && Number(m.buyer_share_pct) < minBuyers && "text-red-600")}>
+              {m.buyer_share_pct === null ? "—" : pct(m.buyer_share_pct, 0, false)}
+            </TableCell>
             <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">{m.activity_at ? ago(m.activity_at, now) : "not yet"}</TableCell>
             <TableCell>{m.eligible ? <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700">yes</Badge> : <span className="text-xs text-muted-foreground">no</span>}</TableCell>
             <TableCell className="text-xs">{m.status}</TableCell>
@@ -125,14 +129,14 @@ export default function MarketsPage() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Quoting now" value={quoting.length} sub={`of ${markets.length} markets`} />
-        <Stat label="Eligible" value={markets.filter((m) => m.eligible).length} sub="gap, activity and width pass" />
+        <Stat label="Eligible" value={markets.filter((m) => m.eligible).length} sub="gap, activity and buyers pass" />
         <Stat label="Fees paid by the gap" value={markets.filter((m) => m.fresh && m.captured_pct !== null && Number(m.captured_pct) >= Number(m.required_pct)).length} sub="markets at ≥ 100%" />
         <Stat label="Fills" value={snapshot.portfolio.totals.fills} sub={`${snapshot.portfolio.totals.sells} sells`} />
       </div>
 
       <Section
         title="Gap versus fees"
-        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
+        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
       >
         <GapChart markets={markets} />
       </Section>
@@ -141,8 +145,8 @@ export default function MarketsPage() {
         <QuotingTable rows={quoting} />
       </Section>
 
-      <Section title="All markets" description={`Per exchange, best first. Trades per minute come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.`}>
-        <AllMarkets rows={all} now={now} />
+      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.`}>
+        <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} />
       </Section>
     </>
   );

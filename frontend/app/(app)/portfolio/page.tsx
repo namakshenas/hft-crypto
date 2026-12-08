@@ -38,7 +38,7 @@ function InventoryTable({ rows, maxHold }: { rows: InventoryRow[]; maxHold: numb
           <TableHead className="text-right">Cost</TableHead>
           <TableHead className="text-right" title="Value if sold now at market (taker fee), minus cost and the buy fees">Unrealized</TableHead>
           <TableHead className="text-right">Our ask</TableHead>
-          <TableHead className="text-right" title={`Sold at market after ${maxHold} min`}>Held</TableHead>
+          <TableHead className="text-right" title={`Past ${maxHold} min its ask may sell below break-even`}>Held</TableHead>
           <TableHead>Status</TableHead>
         </TableRow>
       </TableHeader>
@@ -98,7 +98,7 @@ function FillsTable({ rows }: { rows: Fill[] }) {
             <TableCell className="num text-muted-foreground">{toman(f.fee_tmn)}</TableCell>
             <TableCell>
               <Badge variant="outline" className={REASON_STYLE[f.reason]}>
-                {f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")} · taker`}
+                {f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")} · ${f.liquidity}`}
               </Badge>
             </TableCell>
             <TableCell className={cn("num font-semibold", f.side === "sell" ? signClass(f.realized_tmn) : "text-muted-foreground")}>
@@ -201,8 +201,9 @@ export default function PortfolioPage() {
       <PageTitle title="Paper portfolio">
         <span className="max-w-3xl text-xs text-muted-foreground">
           Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
-          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held is sold at market after {mm.inventory_max_hold_minutes} min or at a{" "}
-          {num(mm.stop_loss_pct, 1)}% loss{mm.reentry_cooldown_minutes ? <>, then that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
+          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; it is sold at
+          market after {mm.inventory_hard_exit_minutes} min or at a {num(mm.stop_loss_pct, 1)}% loss
+          {mm.reentry_cooldown_minutes ? <>. After a forced exit that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
         </span>
         <ResetButton />
       </PageTitle>
@@ -255,7 +256,7 @@ export default function PortfolioPage() {
 
       <Section
         title="Fills"
-        description="Every paper fill, newest first (last 100 here; the Excel export has all of them). Maker = one of our resting quotes; taker = a market sell (timeout or stop loss)."
+        description="Every paper fill, newest first (last 100 here; the Excel export has all of them). Maker = one of our resting quotes (timeout · maker = an ask below break-even after the hold limit); taker = a market sell (hard limit or stop loss)."
         action={<ExportFillsButton />}
       >
         <FillsTable rows={fills} />

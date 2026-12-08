@@ -30,8 +30,10 @@ paper:
 mm:
   # Toman per quote (each bid / ask).
   order_size_tmn: 5000000
-  # At most this much coin per market, at cost: no new bid beyond it.
-  max_inventory_tmn: 15000000
+  # At most this much coin per market, at cost: no new bid beyond it. One order size = a market
+  # that already holds its order gets no second bid (buying more into a falling market is where
+  # most of the forced exits came from). A small partial fill is topped up to one order.
+  max_inventory_tmn: 5000000
   # Quotes sit one price step inside the best bid and ask. Quote only when that captured gap
   # (our ask - our bid) is at least 2 maker fees (buy + sell) + min_edge_pct, and the book's own
   # gap is at most max_spread_pct (a wider book is a dead market).
@@ -41,6 +43,11 @@ mm:
   # counted over activity_window_minutes from the exchange's recent-trades list.
   min_trades_per_minute: 0.5
   activity_window_minutes: 10
+  # Both sides must trade: our ask is filled by buyers. Each of the market's own recent trades is
+  # read as buyer-started (price above the trade before it) or seller-started (below it); no bid
+  # while buyers are less than this share of them (sellers dominate: the bid would fill and the
+  # ask would not). 0 = off.
+  min_buyer_share_pct: 40
   # Order-book imbalance over the top imbalance_levels levels per side:
   # (bid qty - ask qty) / (bid qty + ask qty), -1..+1. At <= -imbalance_pull (sellers heavy)
   # there is no bid; at >= +imbalance_pull (buyers heavy) there is no ask.
@@ -49,11 +56,15 @@ mm:
   # Markets quoted at once per exchange (best captured gap x trades per minute first). An
   # exchange can set its own under `exchanges`. Each one needs a recent-trades call per tick.
   max_quoted_markets: 3
-  # Inventory risk: sell everything at market (taker fee) after this long, or once the
-  # unrealized loss reaches stop_loss_pct of the inventory's cost.
+  # Inventory risk. Coin held longer than inventory_max_hold_minutes is sold out as a maker: its
+  # ask follows the best ask even below break-even (no new bid meanwhile). Still held after
+  # inventory_hard_exit_minutes, or once the unrealized loss reaches stop_loss_pct of its cost:
+  # sell everything at market (taker fee). Equal minutes = straight to the market sell.
   inventory_max_hold_minutes: 30
+  inventory_hard_exit_minutes: 60
   stop_loss_pct: 2.0
-  # After a forced exit (timeout or stop loss) that market gets no new bid for this long, so a
+  # After a forced exit (a sale below break-even after the hold limit, a market sell at the hard
+  # limit, or a stop loss) that market gets no new bid for this long, so a
   # falling market isn't bought straight back. 0 = off.
   reentry_cooldown_minutes: 10
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).

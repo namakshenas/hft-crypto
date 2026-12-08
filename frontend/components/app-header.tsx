@@ -9,11 +9,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLive, useNow } from "@/components/live-provider";
 import { ago } from "@/lib/format";
 
-/** `short`: the label on phones, so all five tabs fit one row. */
+/** `short`: the label on phones, so the tabs fit one row (it scrolls sideways when they don't). */
 const NAV = [
   { href: "/", label: "Live prices", short: "Prices" },
   { href: "/markets", label: "Markets", short: "Markets" },
   { href: "/portfolio", label: "Paper portfolio", short: "Portfolio" },
+  { href: "/performance", label: "Performance", short: "Perf" },
   { href: "/health", label: "Health", short: "Health" },
   { href: "/settings", label: "Settings", short: "Settings" },
 ];

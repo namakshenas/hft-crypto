@@ -35,11 +35,13 @@ TEST_CONFIG = textwrap.dedent("""
       min_edge_pct: 0.1
       max_spread_pct: 3
       min_trades_per_minute: 0.5
+      min_buyer_share_pct: 40
       activity_window_minutes: 10
       imbalance_levels: 5
       imbalance_pull: 0.6
       max_quoted_markets: 3
       inventory_max_hold_minutes: 30
+      inventory_hard_exit_minutes: 60
       stop_loss_pct: 2
       depth_levels: 20
     exchanges:

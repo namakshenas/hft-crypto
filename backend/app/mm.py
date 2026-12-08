@@ -11,17 +11,22 @@ Every tick (10 s), per market:
    market traded through it). Asks mirror this (trades >= P, or a bid >= P). Fills pay the
    maker fee at the quote's own price. Trades are matched by identity, not by timestamp, because
    exchange clocks differ from ours by seconds.
-2. Inventory risk: held longer than `inventory_max_hold_minutes`, or an unrealized loss of
+2. Inventory risk: held longer than `inventory_hard_exit_minutes`, or an unrealized loss of
    `stop_loss_pct` of its cost -> sell everything at market (walking the bids, taker fee).
 3. Cancel every quote and quote again from the current book:
    - our bid = best bid + one price step, our ask = best ask - one price step;
    - a market is eligible when that captured gap is >= 2 maker fees + `min_edge_pct`, its own
-     gap is <= `max_spread_pct`, and it trades >= `min_trades_per_minute`;
+     gap is <= `max_spread_pct`, it trades >= `min_trades_per_minute`, and buyers start at
+     least `min_buyer_share_pct` of its own trades (our ask is filled by buyers: where sellers
+     dominate, the bid fills and the ask doesn't);
    - per exchange the best `max_quoted_markets` (captured gap after fees x trades per minute)
-     get a bid; any market holding coin gets an ask to sell it, never below break-even (cost +
-     buy fees + the sell's maker fee): losing exits are left to step 2;
+     get a bid, up to `max_inventory_tmn` held (one order: no buying more of what is held);
+   - any market holding coin gets an ask to sell it, never below break-even (cost + buy fees +
+     the sell's maker fee). Held longer than `inventory_max_hold_minutes`: no new bid, and the
+     ask follows the best ask even below break-even (a maker exit, reason `timeout`: it saves
+     crossing the gap and the taker fee);
    - the book's imbalance pulls a quote: sellers heavy (<= -imbalance_pull) -> no bid, buyers
-     heavy (>= +imbalance_pull) -> no ask;
+     heavy (>= +imbalance_pull) -> no ask (except past the hold limit: that ask always stays out);
    - a quote is only placed on a market whose trades were fetched this tick, so the next tick
      can tell which trades came after it.
 
@@ -39,11 +44,13 @@ from typing import Protocol
 from .adapters.base import Quote, Trade
 from .book import HUNDRED, ZERO, fill_for_qty, imbalance, price_step, spread_pct
 from .config import Settings
+from .performance import bucket_equity
 
 log = logging.getLogger(__name__)
 
 SEEN_KEYS = 2000          # trade identities remembered per market
 FULL_LIST = 20            # a recent-trades list this long may not reach back to the window start
+FLOW_MIN_TRADES = 4       # fewer trades with a known side say nothing about who dominates
 
 
 @dataclass
@@ -52,6 +59,7 @@ class Order:
     price: Decimal
     qty: Decimal              # remaining base quantity
     placed_at: datetime
+    reason: str = "quote"     # quote | timeout (an ask below break-even after the hold limit)
 
 
 @dataclass
@@ -65,7 +73,7 @@ class Fill:
     notional_tmn: Decimal
     fee_tmn: Decimal
     liquidity: str            # maker (a resting quote) | taker (a market exit)
-    reason: str               # quote | timeout | stop_loss
+    reason: str               # quote | timeout (maker below break-even, or at market) | stop_loss
     realized_tmn: Decimal     # sells: proceeds - cost - this fee - the buy fees of what was sold
     inv_qty_after: Decimal
     inv_cost_after: Decimal
@@ -85,6 +93,7 @@ class Market:
     synced: bool = False              # trades fetched this tick: later trades are after our quotes
     activity: Decimal | None = None   # its own trades per minute
     activity_at: datetime | None = None
+    buyer_share: Decimal | None = None  # % of its own trades started by a buyer (None: can't tell)
     seen: set[str] = field(default_factory=set)
     seen_order: deque = field(default_factory=lambda: deque(maxlen=SEEN_KEYS))
     trades_error: str | None = None
@@ -138,11 +147,40 @@ class Eval:
     reason: str = ""
 
 
+def buyer_seller_counts(trades: list[Trade], mid: Decimal | None, start: datetime) -> tuple[int, int]:
+    """How many of one market's own trades since `start` were started by a buyer / by a seller.
+
+    The tick rule, from the trade prices alone: a trade above the previous trade's price was a
+    buyer lifting an ask, one below it a seller hitting a bid, and one at the same price keeps
+    the previous side. Trades before the first price change are judged by the market's own mid
+    (above = buyer, below = seller; at the mid or without a book: not counted).
+    Without trade times the order can't be told: (0, 0)."""
+    if not trades or any(t.ts is None for t in trades):
+        return 0, 0
+    seq = list(trades)
+    if seq[0].ts > seq[-1].ts:          # most exchanges list the newest trade first
+        seq.reverse()
+    seq.sort(key=lambda t: t.ts)        # stable: trades of the same instant keep their order
+    buys = sells = 0
+    side = prev = None
+    for t in seq:
+        if prev is not None and t.price != prev:
+            side = "buy" if t.price > prev else "sell"
+        elif side is None and mid is not None and t.price != mid:
+            side = "buy" if t.price > mid else "sell"
+        prev = t.price
+        if t.ts >= start:
+            buys += side == "buy"
+            sells += side == "sell"
+    return buys, sells
+
+
 class Store(Protocol):
     async def insert_fill(self, fill: Fill) -> int: ...
     async def load_fills(self) -> list[dict]: ...
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
                               fees: Decimal, inventory: Decimal) -> None: ...
+    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]: ...
     async def reset(self) -> None: ...
 
 
@@ -163,6 +201,9 @@ class MemoryStore:
 
     async def insert_snapshot(self, *row) -> None:
         self.snapshots.append(row)
+
+    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
+        return bucket_equity([(r[0], r[1]) for r in self.snapshots if r[0] >= since], bucket_minutes)
 
     async def reset(self) -> None:
         self.fills.clear()
@@ -205,7 +246,7 @@ class MarketMaker:
                 m = self.markets.setdefault((r["exchange"], r["symbol"]), Market(r["exchange"], r["symbol"]))
                 self.cash.setdefault(r["exchange"], ZERO)
             self._book(m, r["side"], r["price"], r["qty"], r["fee_tmn"], r["liquidity"], r["ts"])
-            if r["liquidity"] == "taker":       # a forced exit: its re-entry cooldown survives a restart
+            if r["reason"] != "quote":          # a forced exit: its re-entry cooldown survives a restart
                 self._start_cooldown(m, r["reason"], r["ts"])
             self.recent_fills.appendleft(r)
         if rows:
@@ -293,6 +334,8 @@ class MarketMaker:
             e.reason = "trade activity not measured yet"
         elif m.activity < mm.min_trades_per_minute:
             e.reason = f"quiet: {m.activity:.2f} trades/min"
+        elif m.buyer_share is not None and m.buyer_share < mm.min_buyer_share_pct:
+            e.reason = f"sellers dominate: buyers started {m.buyer_share:.0f}% of the trades"
         else:
             e.eligible = True
             e.score = (e.captured_pct - 2 * self.s.maker_fee(m.exchange) * HUNDRED) * m.activity
@@ -333,7 +376,8 @@ class MarketMaker:
             out[ex] = first + cands + [m.symbol for m in scan[:1]]
         return out
 
-    def _measure_activity(self, m: Market, trades: list[Trade], now: datetime) -> None:
+    def _measure_activity(self, m: Market, trades: list[Trade], now: datetime, mid: Decimal | None) -> None:
+        """Trades per minute, and the share of them started by a buyer, from the market's own list."""
         window = timedelta(minutes=self.s.mm.activity_window_minutes)
         times = [t.ts for t in trades if t.ts is not None]
         start = now - window
@@ -343,6 +387,8 @@ class MarketMaker:
         count = sum(1 for t in times if t >= start)
         m.activity = Decimal(count) / minutes
         m.activity_at = now
+        buys, sells = buyer_seller_counts(trades, mid, start)
+        m.buyer_share = Decimal(buys) / (buys + sells) * HUNDRED if buys + sells >= FLOW_MIN_TRADES else None
 
     # ------------------------------------------------------------------ tick
     async def on_tick(self, books: dict[tuple[str, str], Quote], trades: dict[tuple[str, str], list[Trade]],
@@ -364,7 +410,7 @@ class MarketMaker:
                 new = m.remember(got)
                 if not first_fetch:
                     self.new_trades.extend(new)
-                self._measure_activity(m, got, now)
+                self._measure_activity(m, got, now, q.mid if q is not None else None)
             # 1. fills of the quotes placed last tick (placed only right after a trades fetch)
             if m.bid is not None:
                 o = m.bid
@@ -378,7 +424,9 @@ class MarketMaker:
                 qty = o.qty if (q is not None and q.bid >= o.price) else min(o.qty, traded)
                 qty = min(qty, m.inv_qty)
                 if qty > 0:
-                    events.append(await self._fill(m, "sell", o.price, qty, "maker", "quote", now))
+                    events.append(await self._fill(m, "sell", o.price, qty, "maker", o.reason, now))
+                    if o.reason != "quote":     # sold below break-even after the hold limit
+                        self._start_cooldown(m, o.reason, now)
             m.bid = m.ask = None
             m.synced = got is not None
 
@@ -399,7 +447,7 @@ class MarketMaker:
             if q is not None and m.inv_qty > 0:
                 held = now - m.inv_since if m.inv_since else timedelta(0)
                 reason = None
-                if held >= timedelta(minutes=mm.inventory_max_hold_minutes):
+                if held >= timedelta(minutes=mm.inventory_hard_exit_minutes):
                     reason = "timeout"
                 elif m.unrealized is not None and m.unrealized <= -(m.inv_cost * mm.stop_loss_pct / HUNDRED):
                     reason = "stop_loss"
@@ -456,9 +504,14 @@ class MarketMaker:
         reserved = ZERO
         pull_bid = e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
         pull_ask = e.imbalance is not None and e.imbalance >= mm.imbalance_pull
+        # held past the hold limit: sell out, buy no more
+        exiting = (m.inv_qty > 0 and m.inv_since is not None
+                   and now - m.inv_since >= timedelta(minutes=mm.inventory_max_hold_minutes))
         # bid
         if e.eligible and self._cooling(m, now):
             notes.append(f"no bid until {m.cooldown_until:%H:%M:%S} UTC (cooldown after {m.cooldown_reason})")
+        elif exiting:
+            pass
         elif selected and e.eligible:
             room = mm.max_inventory_tmn - m.inv_cost
             spend = min(mm.order_size_tmn, room)
@@ -473,19 +526,26 @@ class MarketMaker:
                 m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
                 reserved = cost
         # ask: sell what we hold, one step inside the best ask (join it when there's no room), but
-        # never below break-even: a resting quote doesn't lock in a loss. Losing exits are left to
-        # the timeout and the stop loss (at market, taker fee).
+        # never below break-even: a resting quote doesn't lock in a loss. Past the hold limit it
+        # may: selling as a maker near the best ask loses far less than crossing the gap at the
+        # taker fee, which is left to the hard limit and the stop loss.
         if m.inv_qty > 0:
             price = e.our_ask if e.our_ask is not None and e.our_ask > q.bid else q.ask
             floor = self.break_even(m, price_step(q))
-            if price < floor:
+            reason = "quote"
+            if price < floor and exiting:
+                reason = "timeout"
+                notes.append(f"held over {mm.inventory_max_hold_minutes} min: ask below break-even")
+            elif price < floor:
                 price = floor
                 notes.append("ask held at break-even")
-            if pull_ask:
+            elif exiting:
+                notes.append(f"held over {mm.inventory_max_hold_minutes} min: no new bid")
+            if pull_ask and not exiting:        # past the hold limit the ask always stays out
                 notes.append("ask pulled: buyers heavy")
             else:
                 size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price
-                m.ask = Order("sell", price, size, now)
+                m.ask = Order("sell", price, size, now, reason)
         if m.bid and m.ask:
             m.status = "quoting both sides"
         elif m.bid:
@@ -561,6 +621,7 @@ class MarketMaker:
                 "fresh": m.key in books,
                 "spread_pct": e.spread_pct, "captured_pct": e.captured_pct, "required_pct": e.required_pct,
                 "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
+                "buyer_share_pct": m.buyer_share,
                 "eligible": e.eligible, "score": e.score,
                 "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
                 "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,

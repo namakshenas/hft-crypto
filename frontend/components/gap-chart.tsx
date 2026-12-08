@@ -17,7 +17,7 @@ const DEFAULT_SQUARES = 30;
 
 /** How many squares fit the width of the element given `ref` (updates on resize). A callback ref,
  *  so a newly mounted element (another market moved to the top row) is observed instead. */
-function useSquareCount() {
+export function useSquareCount() {
   const [count, setCount] = useState(DEFAULT_SQUARES);
   const observer = useRef<ResizeObserver | null>(null);
   const ref = useCallback((el: HTMLDivElement | null) => {

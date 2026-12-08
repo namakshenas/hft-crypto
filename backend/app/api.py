@@ -19,6 +19,7 @@ from .collector import Collector, Hub, dumps, to_jsonable
 from .config import load_settings
 from .db import Database
 from .export import clamp_offset, fills_filename, fills_xlsx
+from .performance import performance
 from .book import HUNDRED
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
@@ -182,10 +183,12 @@ async def meta():
             "order_size_tmn": s.mm.order_size_tmn, "max_inventory_tmn": s.mm.max_inventory_tmn,
             "min_edge_pct": s.mm.min_edge_pct, "max_spread_pct": s.mm.max_spread_pct,
             "min_trades_per_minute": s.mm.min_trades_per_minute,
+            "min_buyer_share_pct": s.mm.min_buyer_share_pct,
             "activity_window_minutes": s.mm.activity_window_minutes,
             "imbalance_levels": s.mm.imbalance_levels, "imbalance_pull": s.mm.imbalance_pull,
             "max_quoted_markets": s.mm.max_quoted_markets,
             "inventory_max_hold_minutes": s.mm.inventory_max_hold_minutes,
+            "inventory_hard_exit_minutes": s.mm.inventory_hard_exit_minutes,
             "stop_loss_pct": s.mm.stop_loss_pct, "depth_levels": s.mm.depth_levels,
             "reentry_cooldown_minutes": s.mm.reentry_cooldown_minutes,
         },
@@ -211,6 +214,20 @@ async def markets():
 @private.get("/portfolio")
 async def portfolio():
     return json_response(collector().portfolio_view())
+
+
+EQUITY_BUCKET_MINUTES = 5     # fine enough for the drawdown, small enough for months of history
+
+
+@private.get("/performance")
+async def performance_view():
+    """Trading performance from every stored fill and the equity history (see performance.py)."""
+    engine = collector().engine
+    now = datetime.now(timezone.utc)
+    fills = await engine.store.load_fills()
+    equity = await engine.store.load_equity(fills[0]["ts"], EQUITY_BUCKET_MINUTES) if fills else []
+    result = await asyncio.to_thread(performance, fills, equity, engine.totals(now), now)
+    return json_response(result)
 
 
 @private.get("/paper/fills.xlsx")

@@ -24,11 +24,13 @@ export interface Meta {
     min_edge_pct: Dec;
     max_spread_pct: Dec;
     min_trades_per_minute: Dec;
+    min_buyer_share_pct: Dec;
     activity_window_minutes: number;
     imbalance_levels: number;
     imbalance_pull: Dec;
     max_quoted_markets: number;
     inventory_max_hold_minutes: number;
+    inventory_hard_exit_minutes: number;
     stop_loss_pct: Dec;
     reentry_cooldown_minutes: number;
     depth_levels: number;
@@ -65,6 +67,7 @@ export interface MarketRow {
   imbalance: Dec | null;
   activity: Dec | null;         // its own trades per minute
   activity_at: string | null;
+  buyer_share_pct: Dec | null;  // % of its own trades started by a buyer (null: too few to tell)
   eligible: boolean;
   score: Dec | null;
   our_bid: Dec | null;
@@ -175,4 +178,79 @@ export interface Snapshot {
     ticks: number;
     sse_clients: number;
   };
+}
+
+/** Round-trip statistics (a round trip = one market from buying coin until all of it is sold). */
+export interface TripStats {
+  count: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: Dec | null;
+  result: Dec;
+  gross_win: Dec;
+  gross_loss: Dec;
+  avg_win: Dec | null;
+  avg_loss: Dec | null;
+  payoff_ratio: Dec | null;
+  expectancy: Dec | null;
+  median_minutes: Dec | null;
+  forced: number;
+}
+
+export interface Rating {
+  key: "return_per_day_pct" | "profit_factor" | "sharpe" | "max_drawdown_pct";
+  label: string;
+  weight_pct: Dec;
+  value: Dec | null;
+  rating: Dec | null;      // 0-100, null = not enough data yet
+  poor_at: Dec;
+  strong_at: Dec;
+}
+
+/** GET /api/performance (backend/app/performance.py). */
+export interface Performance {
+  as_of: string;
+  started_at: string | null;
+  hours: Dec;
+  score: Dec | null;
+  band: "Poor" | "Weak" | "Flat" | "Good" | "Strong" | null;
+  ratings: Rating[];
+  starting_capital: Dec;
+  equity: Dec;
+  net_pnl: Dec;
+  return_pct: Dec | null;
+  return_per_day_pct: Dec | null;
+  pnl_per_day: Dec | null;
+  realized_pnl: Dec;
+  unrealized_pnl: Dec;
+  fees_paid: Dec;
+  pnl_before_fees: Dec;
+  fees_share_pct: Dec | null;
+  max_drawdown_tmn: Dec;
+  max_drawdown_pct: Dec;
+  max_drawdown_from: string | null;
+  max_drawdown_at: string | null;
+  peak_equity: Dec;
+  current_drawdown_tmn: Dec;
+  current_drawdown_pct: Dec;
+  sharpe: Dec | null;
+  sortino: Dec | null;
+  hourly_returns: number;
+  best_hour_pct: Dec | null;
+  worst_hour_pct: Dec | null;
+  positive_hours_pct: Dec | null;
+  profit_factor: Dec | null;
+  no_losing_round_trips: boolean;
+  round_trips: TripStats;
+  open_round_trips: number;
+  fills: number;
+  bought_tmn: Dec;
+  sold_tmn: Dec;
+  turnover_tmn: Dec;
+  pnl_per_turnover_bps: Dec | null;
+  forced_sold_pct: Dec | null;
+  by_ending: (TripStats & { ending: string })[];
+  by_exchange: (TripStats & { exchange: string })[];
+  by_market: (TripStats & { exchange: string; symbol: string })[];
+  needs: { hourly_returns: number; round_trips: number };
 }

@@ -74,8 +74,8 @@ function sections(m: Meta) {
       help: "Our ask is filled by buyers. Each of a market's own recent trades is read as started by a buyer (its price is above the trade before it) or by a seller (below it). While buyers started less than this share, the market gets no bid: sellers dominate, so the bid would fill and the ask would not. Needs at least 4 trades with a known side." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,
       help: "Default for each exchange (an exchange can set its own, see the table below). The eligible markets with the best (captured gap − fees) × trades per minute get a bid. Each needs a recent-trades call every tick." },
-    { label: "Imbalance pull", key: "mm.imbalance_pull", value: `±${num(mm.imbalance_pull, 2)}`,
-      help: <>Book imbalance = (bid qty − ask qty) ÷ (bid qty + ask qty) over the top {mm.imbalance_levels} levels per side (<span className="font-mono">mm.imbalance_levels</span>). At −{num(mm.imbalance_pull, 2)} or below (sellers heavy, the price tends to fall next) there is no bid; at +{num(mm.imbalance_pull, 2)} or above there is no ask.</> },
+    { label: "Imbalance pull", key: "mm.imbalance_pull", value: `−${num(mm.imbalance_pull, 2)}`,
+      help: <>Book imbalance = (bid qty − ask qty) ÷ (bid qty + ask qty) over the top {mm.imbalance_levels} levels per side (<span className="font-mono">mm.imbalance_levels</span>). At −{num(mm.imbalance_pull, 2)} or below (sellers heavy, the price tends to fall next) there is no bid. The ask is never pulled: coin held is always for sale.</> },
   ];
 
   const fills: Row[] = [

@@ -145,6 +145,21 @@ async def test_imbalance_pulls_the_bid_and_quiet_or_narrow_markets_are_skipped(s
     assert e.markets[KEY].status.startswith("gap wider than")
 
 
+async def test_the_ask_stays_out_when_buyers_are_heavy(settings):
+    e = engine(settings)
+    await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1, bq=20)}, {KEY: hist}, t1)       # bought; the book is now buyer-heavy
+    m = e.markets[KEY]
+    assert e.evaluate(m, book(bq=20)).imbalance >= D("0.6")
+    assert m.ask is not None and m.ask.price == D("100499")          # coin held is always for sale
+    # and sellers heavy still pulls only the bid
+    t2 = T0 + timedelta(seconds=20)
+    await e.on_tick({KEY: book(t=t2, aq=20)}, {KEY: hist}, t2)
+    assert m.bid is None and m.ask is not None and m.status == "selling inventory (bid pulled: sellers heavy)"
+
+
 async def test_only_the_best_markets_per_exchange_are_quoted(settings):
     e = engine(settings)                                       # nobitex: max_quoted_markets 2
     coins = ["BTC", "ETH", "GRAM"]
@@ -170,10 +185,6 @@ async def test_market_exit_on_timeout_and_stop_loss(settings):
     assert await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2) == []
     assert m.bid is None and (m.ask.price, m.ask.reason) == (D("100499"), "quote")
     assert m.status == "selling inventory (held over 30 min: no new bid)"
-    # buyers heavy would pull an ordinary ask; past the hold limit it stays out
-    t2b = t2 + timedelta(seconds=10)
-    await e.on_tick({KEY: book(t=t2b, bq=20)}, {KEY: hist}, t2b)
-    assert m.ask is not None and m.ask.price == D("100499")
     # past the hard limit (60 min): everything is sold at market, taker fee
     t3 = T0 + timedelta(minutes=60, seconds=10)
     ev = await e.on_tick({KEY: book(t=t3)}, {KEY: hist}, t3)

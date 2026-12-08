@@ -25,8 +25,8 @@ Every tick (10 s), per market:
      the sell's maker fee). Held longer than `inventory_max_hold_minutes`: no new bid, and the
      ask follows the best ask even below break-even (a maker exit, reason `timeout`: it saves
      crossing the gap and the taker fee);
-   - the book's imbalance pulls a quote: sellers heavy (<= -imbalance_pull) -> no bid, buyers
-     heavy (>= +imbalance_pull) -> no ask (except past the hold limit: that ask always stays out);
+   - the book's imbalance pulls the bid: sellers heavy (<= -imbalance_pull) -> no bid. The ask
+     is never pulled: coin held is the risk, and every sale at or above break-even ends it;
    - a quote is only placed on a market whose trades were fetched this tick, so the next tick
      can tell which trades came after it.
 
@@ -503,7 +503,6 @@ class MarketMaker:
         notes = []
         reserved = ZERO
         pull_bid = e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
-        pull_ask = e.imbalance is not None and e.imbalance >= mm.imbalance_pull
         # held past the hold limit: sell out, buy no more
         exiting = (m.inv_qty > 0 and m.inv_since is not None
                    and now - m.inv_since >= timedelta(minutes=mm.inventory_max_hold_minutes))
@@ -541,11 +540,10 @@ class MarketMaker:
                 notes.append("ask held at break-even")
             elif exiting:
                 notes.append(f"held over {mm.inventory_max_hold_minutes} min: no new bid")
-            if pull_ask and not exiting:        # past the hold limit the ask always stays out
-                notes.append("ask pulled: buyers heavy")
-            else:
-                size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price
-                m.ask = Order("sell", price, size, now, reason)
+            # always out, also with buyers heavy: waiting for a better price keeps the coin, and
+            # coin that isn't sold is what the forced exits lose money on
+            size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price
+            m.ask = Order("sell", price, size, now, reason)
         if m.bid and m.ask:
             m.status = "quoting both sides"
         elif m.bid:

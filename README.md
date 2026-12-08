@@ -50,6 +50,8 @@ backend/app/collector.py  10 s loop: books → trades calls → store → market
 backend/app/book.py       one market's book: gap, price step, imbalance, walking the book
 backend/app/mm.py         paper market maker: eligibility, quotes, fills, inventory risk, PnL
 backend/app/api.py        FastAPI REST + SSE + login
+backend/app/performance.py  score, drawdown, Sharpe, round trips (Performance page)
+backend/app/export.py     Fills → Excel
 backend/schema.sql        applied at every start (idempotent)
 frontend/                 Next.js + shadcn/ui; app/api/[...path] proxies /api to the backend
 ```

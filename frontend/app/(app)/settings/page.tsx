@@ -73,7 +73,7 @@ function sections(m: Meta) {
     { label: "Minimum buyer share", key: "mm.min_buyer_share_pct", value: Number(mm.min_buyer_share_pct) > 0 ? pct(mm.min_buyer_share_pct, 0, false) : "off",
       help: "Our ask is filled by buyers. Each of a market's own recent trades is read as started by a buyer (its price is above the trade before it) or by a seller (below it). While buyers started less than this share, the market gets no bid: sellers dominate, so the bid would fill and the ask would not. Needs at least 4 trades with a known side." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,
-      help: "Default for each exchange (an exchange can set its own, see the table below). The eligible markets with the best (captured gap − fees) × trades per minute get a bid. Each needs a recent-trades call every tick." },
+      help: "Default for each exchange (an exchange can set its own, see the table below). The eligible markets with the best (captured gap − fees + memory) × trades per minute get a bid. Each needs a recent-trades call every tick." },
     { label: "Imbalance pull", key: "mm.imbalance_pull", value: `−${num(mm.imbalance_pull, 2)}`,
       help: <>Book imbalance = (bid qty − ask qty) ÷ (bid qty + ask qty) over the top {mm.imbalance_levels} levels per side (<span className="font-mono">mm.imbalance_levels</span>). At −{num(mm.imbalance_pull, 2)} or below (sellers heavy, the price tends to fall next) there is no bid. The ask is never pulled: coin held is always for sale.</> },
   ];
@@ -102,6 +102,17 @@ function sections(m: Meta) {
       help: "After a forced exit (a sale below break-even after the hold limit, the hard limit or the stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
   ];
 
+  const on = Number(mm.learning_weight) > 0;
+  const halfLife = Number(mm.learning_half_life_hours);
+  const memory: Row[] = [
+    { label: "Memory weight", key: "mm.learning_weight", value: on ? num(mm.learning_weight, 2) : "off",
+      help: <>Every market remembers the average result of its own finished round trips, in % of the Toman bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −0.8%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
+    { label: "Memory half-life", key: "mm.learning_half_life_hours", value: halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "never forgets",
+      help: "The balance of the memory: a round trip counts half as much after this long, a quarter after twice as long. Short = follows the last few trips (and their luck); long = slow to notice that a market changed. A market pushed out by its losses is tried again as they fade." },
+    { label: "Prior round trips", key: "mm.learning_prior_trips", value: num(mm.learning_prior_trips, 0),
+      help: "This many imaginary round trips with a result of 0 are mixed into every market's average, so one or two trips cannot swing it: a market with little history stays near neutral." },
+  ];
+
   const capital: Row[] = [
     { label: equalSplit ? "Capital per exchange" : "Starting capital", key: equalSplit ? "paper.capital_per_exchange_tmn" : "paper.starting_capital_tmn",
       value: toman(equalSplit ? perExchange[0] : p.starting_capital_tmn),
@@ -125,7 +136,7 @@ function sections(m: Meta) {
       help: "Other names to try when an exchange lists a coin under an old ticker (e.g. GRAM is the former TON)." },
   ];
 
-  return { quoting, fills, risk, capital, markets };
+  return { quoting, fills, risk, memory, capital, markets };
 }
 
 export default function SettingsPage() {
@@ -154,6 +165,10 @@ export default function SettingsPage() {
 
       <Section title="Inventory risk" description="Coin bought by a bid is sold by an ask, or at market when one of these hits first.">
         <SettingsTable rows={s.risk} />
+      </Section>
+
+      <Section title="Memory" description="Learning from results. Each market learns only from its own finished round trips; nothing is shared between markets or exchanges. Rebuilt from the stored fills at every start, cleared by a simulation reset.">
+        <SettingsTable rows={s.memory} />
       </Section>
 
       <Section title="Capital and quote size">

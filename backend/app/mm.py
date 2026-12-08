@@ -30,6 +30,13 @@ Every tick (10 s), per market:
    - a quote is only placed on a market whose trades were fetched this tick, so the next tick
      can tell which trades came after it.
 
+Memory (learning): every market remembers how its own finished round trips ended, as an average
+in % of the Toman bought in which a trip's weight halves every `learning_half_life_hours` and
+`learning_prior_trips` imaginary trips at 0 keep a market with little history near neutral.
+`learning_weight` x that average is added to the market's edge: a market that lost needs a wider
+gap before it is bid again (until the memory fades), one that earned ranks higher. A good memory
+never lowers the gap needed: the fees must still be paid by the gap.
+
 Spot only: it starts with Toman on each exchange and can only sell coin it has bought.
 """
 from __future__ import annotations
@@ -49,6 +56,8 @@ from .performance import bucket_equity
 log = logging.getLogger(__name__)
 
 SEEN_KEYS = 2000          # trade identities remembered per market
+HALF = Decimal("0.5")
+FORGOTTEN = Decimal("0.001")  # a memory worth less than this many round trips is dropped
 FULL_LIST = 20            # a recent-trades list this long may not reach back to the window start
 FLOW_MIN_TRADES = 4       # fewer trades with a known side say nothing about who dominates
 
@@ -99,6 +108,12 @@ class Market:
     trades_error: str | None = None
     cooldown_until: datetime | None = None   # no new bid before this (after a forced market exit)
     cooldown_reason: str | None = None
+    # memory of its own finished round trips (see `MarketMaker.learned_pct`)
+    trip_bought: Decimal = ZERO       # Toman bought in the round trip now open
+    trip_realized: Decimal = ZERO     # realized PnL of its sells so far
+    mem_sum: Decimal = ZERO           # sum of the trips' results (% of the Toman bought), faded
+    mem_trips: Decimal = ZERO         # number of trips, faded the same way
+    mem_at: datetime | None = None    # the time both are faded to
     # live view
     book: dict | None = None
     status: str = "waiting for data"
@@ -140,7 +155,8 @@ class Eval:
     our_ask: Decimal | None = None
     spread_pct: Decimal | None = None
     captured_pct: Decimal | None = None
-    required_pct: Decimal | None = None
+    required_pct: Decimal | None = None   # 2 maker fees + edge, + what a bad memory adds
+    learned_pct: Decimal = ZERO           # the market's memory: average round-trip result, %
     imbalance: Decimal | None = None
     score: Decimal | None = None
     eligible: bool = False
@@ -269,6 +285,7 @@ class MarketMaker:
             m.inv_qty += qty
             m.inv_cost += notional
             m.inv_fees += fee
+            m.trip_bought += notional
         else:
             frac = Decimal(1) if qty >= m.inv_qty else qty / m.inv_qty
             cost_part, fee_part = m.inv_cost * frac, m.inv_fees * frac
@@ -277,9 +294,11 @@ class MarketMaker:
             m.inv_qty -= qty
             m.inv_cost -= cost_part
             m.inv_fees -= fee_part
+            m.trip_realized += realized
             if m.inv_qty <= 0:
                 m.inv_qty = m.inv_cost = m.inv_fees = ZERO
                 m.inv_since = None
+                self._learn(m, ts)              # the round trip is finished
             self.sell_count += 1
             self.winning_sells += realized > 0
             self.realized += realized
@@ -309,10 +328,38 @@ class MarketMaker:
         self.recent_fills.appendleft(row)
         return row
 
+    # ------------------------------------------------------------------ memory
+    def _fade(self, m: Market, ts: datetime) -> None:
+        """Bring a market's memory forward to `ts`: every trip's weight halves per half-life."""
+        if m.mem_at is not None and m.mem_trips > 0 and ts > m.mem_at and self.s.mm.learning_half_life_hours > 0:
+            hours = Decimal(str((ts - m.mem_at).total_seconds())) / 3600
+            f = HALF ** (hours / self.s.mm.learning_half_life_hours)
+            m.mem_sum *= f
+            m.mem_trips *= f
+            if m.mem_trips < FORGOTTEN:
+                m.mem_sum = m.mem_trips = ZERO
+        if m.mem_at is None or ts > m.mem_at:
+            m.mem_at = ts
+
+    def _learn(self, m: Market, ts: datetime) -> None:
+        """A round trip ended (all coin sold): remember its result in % of the Toman bought."""
+        if m.trip_bought > 0:
+            self._fade(m, ts)
+            m.mem_sum += m.trip_realized / m.trip_bought * HUNDRED
+            m.mem_trips += 1
+        m.trip_bought = m.trip_realized = ZERO
+
+    def learned_pct(self, m: Market) -> Decimal:
+        """The market's memory: the average result of its own round trips, in % of the Toman
+        bought, recent trips weighing more, pulled towards 0 by `learning_prior_trips`."""
+        n = m.mem_trips + self.s.mm.learning_prior_trips
+        return m.mem_sum / n if n > 0 else ZERO
+
     # ------------------------------------------------------------------ evaluation
     def evaluate(self, m: Market, q: Quote | None) -> Eval:
         mm = self.s.mm
         e = Eval()
+        e.learned_pct = self.learned_pct(m)
         if q is None:
             e.reason = "no fresh order book"
             return e
@@ -320,7 +367,10 @@ class MarketMaker:
         e.imbalance = imbalance(q, mm.imbalance_levels)
         step = price_step(q)
         b, a = q.bid + step, q.ask - step
-        e.required_pct = 2 * self.s.maker_fee(m.exchange) * HUNDRED + mm.min_edge_pct
+        fees_pct = 2 * self.s.maker_fee(m.exchange) * HUNDRED
+        learned = mm.learning_weight * e.learned_pct        # added to the market's edge
+        base = fees_pct + mm.min_edge_pct
+        e.required_pct = base + max(ZERO, -learned)         # a good memory never lowers it
         if b >= a:
             e.reason = "no room inside the best bid and ask"
             return e
@@ -328,8 +378,11 @@ class MarketMaker:
         e.captured_pct = (a - b) / q.mid * HUNDRED
         if e.spread_pct > mm.max_spread_pct:
             e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
-        elif e.captured_pct < e.required_pct:
+        elif e.captured_pct < base:
             e.reason = "gap too narrow for 2 maker fees + edge"
+        elif e.captured_pct < e.required_pct:
+            e.reason = (f"memory: its round trips averaged {e.learned_pct:+.2f}%, "
+                        f"so it needs a gap of {e.required_pct:.2f}%")
         elif m.activity is None:
             e.reason = "trade activity not measured yet"
         elif m.activity < mm.min_trades_per_minute:
@@ -338,7 +391,7 @@ class MarketMaker:
             e.reason = f"sellers dominate: buyers started {m.buyer_share:.0f}% of the trades"
         else:
             e.eligible = True
-            e.score = (e.captured_pct - 2 * self.s.maker_fee(m.exchange) * HUNDRED) * m.activity
+            e.score = (e.captured_pct - fees_pct + learned) * m.activity
         return e
 
     def _ranked(self, ex: str, books: dict[tuple[str, str], Quote]) -> list[Market]:
@@ -404,6 +457,7 @@ class MarketMaker:
             q = books.get(m.key)
             got = trades.get(m.key)
             m.trades_error = errors.get(m.key)
+            self._fade(m, now)
             new: list[Trade] = []
             if got is not None:
                 first_fetch = not m.seen
@@ -620,6 +674,7 @@ class MarketMaker:
                 "spread_pct": e.spread_pct, "captured_pct": e.captured_pct, "required_pct": e.required_pct,
                 "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
                 "buyer_share_pct": m.buyer_share,
+                "learned_pct": e.learned_pct, "learned_trips": m.mem_trips,
                 "eligible": e.eligible, "score": e.score,
                 "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
                 "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,

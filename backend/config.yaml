@@ -67,6 +67,18 @@ mm:
   # limit, or a stop loss) that market gets no new bid for this long, so a
   # falling market isn't bought straight back. 0 = off.
   reentry_cooldown_minutes: 10
+  # Memory (learning). Every market remembers how its own finished round trips ended: their
+  # average result in % of the Toman bought (a win at the minimum gap is about +0.1, a market
+  # exit about -0.8). learning_weight x that average is added to the market's edge: a market
+  # that lost needs a gap that much wider before it is bid again, one that earned ranks higher
+  # (a good memory never lowers the gap needed). 0 = off.
+  learning_weight: 0.25
+  # The balance of the memory. A round trip's weight halves every learning_half_life_hours
+  # (short = follows the last few trips, long = slow to notice a change; 0 = never forgets), so
+  # a market pushed out by its losses is tried again as they fade. learning_prior_trips
+  # imaginary round trips at 0 are mixed in, so a market with little history stays near neutral.
+  learning_half_life_hours: 24
+  learning_prior_trips: 5
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20

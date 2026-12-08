@@ -34,6 +34,9 @@ export interface Meta {
     stop_loss_pct: Dec;
     reentry_cooldown_minutes: number;
     depth_levels: number;
+    learning_weight: Dec;            // memory: how much of a market's remembered result counts (0 = off)
+    learning_half_life_hours: Dec;   // a round trip's weight halves this often (0 = never)
+    learning_prior_trips: Dec;       // imaginary round trips at 0 mixed in
   };
 }
 
@@ -63,11 +66,13 @@ export interface MarketRow {
   fresh: boolean;
   spread_pct: Dec | null;
   captured_pct: Dec | null;     // our ask - our bid, one step inside the best prices
-  required_pct: Dec | null;     // 2 maker fees + min edge
+  required_pct: Dec | null;     // 2 maker fees + min edge, + what a bad memory adds
   imbalance: Dec | null;
   activity: Dec | null;         // its own trades per minute
   activity_at: string | null;
   buyer_share_pct: Dec | null;  // % of its own trades started by a buyer (null: too few to tell)
+  learned_pct: Dec;             // memory: average result of its own round trips, % of the Toman bought
+  learned_trips: Dec;           // round trips in that memory (older ones count less)
   eligible: boolean;
   score: Dec | null;
   our_bid: Dec | null;

@@ -79,6 +79,7 @@ function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; 
           <TableHead className="text-right">Imbalance</TableHead>
           <TableHead className="text-right">Trades/min</TableHead>
           <TableHead className="text-right" title="Share of the market's own recent trades started by a buyer (those fill our ask)">Buyers</TableHead>
+          <TableHead className="text-right" title="Memory: the average result of the market's own finished round trips, in % of the Toman bought (recent ones count more)">Memory</TableHead>
           <TableHead>Measured</TableHead>
           <TableHead>Eligible</TableHead>
           <TableHead>Status</TableHead>
@@ -97,6 +98,7 @@ function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; 
             <TableCell className={cn("num", m.buyer_share_pct !== null && Number(m.buyer_share_pct) < minBuyers && "text-red-600")}>
               {m.buyer_share_pct === null ? "—" : pct(m.buyer_share_pct, 0, false)}
             </TableCell>
+            <TableCell className={cn("num", signClass(Number(m.learned_pct).toFixed(2)))}>{Number(m.learned_trips) > 0 ? pct(m.learned_pct, 2) : "—"}</TableCell>
             <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">{m.activity_at ? ago(m.activity_at, now) : "not yet"}</TableCell>
             <TableCell>{m.eligible ? <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700">yes</Badge> : <span className="text-xs text-muted-foreground">no</span>}</TableCell>
             <TableCell className="text-xs">{m.status}</TableCell>
@@ -137,7 +139,7 @@ export default function MarketsPage() {
 
       <Section
         title="Gap versus fees"
-        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
+        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge{Number(mm.learning_weight) > 0 ? ", more where the market's own round trips lost" : ""}), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
       >
         <GapChart markets={markets} />
       </Section>
@@ -146,7 +148,7 @@ export default function MarketsPage() {
         <QuotingTable rows={quoting} />
       </Section>
 
-      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.`}>
+      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn. Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs.`}>
         <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} />
       </Section>
     </>

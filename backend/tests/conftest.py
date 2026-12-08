@@ -44,6 +44,7 @@ TEST_CONFIG = textwrap.dedent("""
       inventory_hard_exit_minutes: 60
       stop_loss_pct: 2
       depth_levels: 20
+      learning_weight: 0
     exchanges:
       nobitex: {fees: {maker: 0.002, taker: 0.0025}, trade_requests_per_minute: 36, max_quoted_markets: 2}
       wallex:  {fees: {maker: 0.002, taker: 0.0025}}

@@ -446,3 +446,115 @@ async def test_no_bid_where_sellers_dominate_the_trades(settings):
     off = engine(replace(settings, mm=replace(settings.mm, min_buyer_share_pct=D("0"))))
     await off.on_tick({KEY: book()}, {KEY: falling}, T0)
     assert off.markets[KEY].bid is not None
+
+
+# ---------------------------------------------------------------- memory (learning)
+# Test settings switch it off (learning_weight 0); these tests use weight 0.5, half-life 24 h and
+# 5 prior round trips. Book used: captured 0.597%, gap needed without a memory 0.5%.
+
+def learner(settings):
+    return replace(settings, mm=replace(settings.mm, learning_weight=D("0.5"), learning_half_life_hours=D("24"),
+                                        learning_prior_trips=D("5")))
+
+
+def trip(e, m, pct, t, sells=1):
+    """One finished round trip on `m`: 5M Toman bought, `pct` % of it realized (no fees)."""
+    e._book(m, "buy", D("100000"), D("50"), D(0), "maker", t)
+    for _ in range(sells):
+        e._book(m, "sell", D("100000") * (1 + D(str(pct)) / 100), D("50") / sells, D(0), "maker", t)
+
+
+def test_memory_is_the_faded_average_of_a_markets_own_round_trips(settings):
+    e = engine(learner(settings))
+    m = e.markets[KEY]
+    assert e.learned_pct(m) == 0
+    trip(e, m, "-0.8", T0)
+    assert e.learned_pct(m) == D("-0.8") / 6                       # 1 trip + 5 prior trips at 0
+    assert e.learned_pct(e.markets[(EX, "ETH")]) == 0             # every market has its own memory
+    e._fade(m, T0 + timedelta(hours=24))                           # one half-life: the trip counts half
+    assert (m.mem_sum, m.mem_trips) == (D("-0.4"), D("0.5"))
+    assert e.learned_pct(m) == D("-0.4") / D("5.5")
+    trip(e, m, "0.2", T0 + timedelta(hours=24), sells=2)           # sold in two parts: still one trip
+    assert (m.mem_sum, m.mem_trips) == (D("-0.2"), D("1.5"))
+    assert (m.trip_bought, m.trip_realized) == (0, 0)
+    e._fade(m, T0 + timedelta(days=30))                            # long forgotten
+    assert (m.mem_sum, m.mem_trips) == (0, 0)
+    # half-life 0 = never forgets
+    keep = engine(replace(settings, mm=replace(settings.mm, learning_half_life_hours=D("0"))))
+    trip(keep, keep.markets[KEY], "-0.8", T0)
+    keep._fade(keep.markets[KEY], T0 + timedelta(days=30))
+    assert keep.markets[KEY].mem_trips == 1
+
+
+async def test_a_market_that_lost_needs_a_wider_gap_until_the_memory_fades(settings):
+    e = engine(learner(settings))
+    m = e.markets[KEY]
+    trip(e, m, "-0.8", T0)
+    trip(e, m, "-0.8", T0)                                         # two market exits in a row
+    learned = D("-1.6") / 7
+    ev = e.evaluate(m, book())
+    assert ev.learned_pct == learned and ev.required_pct == D("0.5") + D("0.5") * -learned   # 0.614%
+    assert not ev.eligible and ev.reason.startswith("memory: its round trips averaged -0.23%")
+    await e.on_tick({KEY: book()}, {KEY: history(T0)}, T0)
+    assert m.bid is None and m.status.startswith("memory:")
+    assert e.trade_requests({KEY: book()}, T0)[EX] == []           # and no trades call for it
+    row = next(r for r in e.markets_view({KEY: book()}) if (r["exchange"], r["symbol"]) == KEY)
+    assert (row["learned_pct"], row["learned_trips"]) == (learned, 2)
+    # a day later the two trips count half: -0.8 / 6 -> needs 0.567%, and the gap is 0.597%
+    t1 = T0 + timedelta(hours=24)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(t1)}, t1)
+    assert m.bid is not None
+    assert abs(e.evaluate(m, book(t=t1)).required_pct - (D("0.5") + D("0.4") / 6)) < D("1e-20")
+    # with the weight at 0 the same memory changes nothing
+    off = engine(settings)
+    trip(off, off.markets[KEY], "-0.8", T0)
+    trip(off, off.markets[KEY], "-0.8", T0)
+    ev = off.evaluate(off.markets[KEY], book())
+    assert ev.learned_pct == learned and ev.required_pct == D("0.5")
+    await off.on_tick({KEY: book()}, {KEY: history(T0)}, T0)
+    assert off.markets[KEY].bid is not None
+
+
+async def test_a_good_memory_lifts_the_ranking_but_never_the_gap_needed(settings):
+    e = engine(learner(settings))                              # nobitex: max_quoted_markets 2
+    coins = ["BTC", "ETH", "GRAM"]
+    for i in range(10):
+        trip(e, e.markets[KEY], "0.3", T0)                     # BTC: 10 winning trips -> +3.0 / 15 = +0.2%
+    books = {(EX, c): book(coin=c) for c in coins}
+    trades = {(EX, c): history(T0, n=n, coin=c) for c, n in zip(coins, (10, 20, 15))}
+    await e.on_tick(books, trades, T0)
+    # without the memory BTC trades least and is left out (test_only_the_best_markets...)
+    assert e.markets[KEY].bid is not None
+    assert sum(1 for c in coins if e.markets[(EX, c)].bid) == 2
+    ev = e.evaluate(e.markets[KEY], books[KEY])
+    assert ev.required_pct == D("0.5")
+    assert ev.score == (ev.captured_pct - D("0.4") + D("0.5") * D("0.2")) * e.markets[KEY].activity
+    # a gap that doesn't pay the fees stays too narrow, whatever the memory says
+    narrow = e.evaluate(e.markets[KEY], book(bid=99900, ask=100300))
+    assert not narrow.eligible and narrow.reason == "gap too narrow for 2 maker fees + edge"
+
+
+async def test_memory_is_rebuilt_from_the_stored_fills_and_cleared_by_a_reset(settings):
+    store = MemoryStore()
+    e = MarketMaker(learner(settings), store, settings.local_exchanges)
+    await start(e)
+    t1, t2, t3 = (T0 + timedelta(seconds=s) for s in (10, 20, 30))
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)                                  # bought
+    await e.on_tick({KEY: book(bid=97500, ask=98000, t=t2)}, {KEY: hist}, t2)            # stop loss
+    m = e.markets[KEY]
+    assert m.mem_trips == 1 and m.mem_sum < D("-2") and m.trip_bought == 0
+    await e.on_tick({(EX, "ETH"): book(coin="ETH", t=t2)}, {(EX, "ETH"): history(t2, coin="ETH")}, t2)
+    await e.on_tick({(EX, "ETH"): book(coin="ETH", t=t3)},
+                    {(EX, "ETH"): history(t2, coin="ETH") + [tr("s2", 99900, 100, t3, coin="ETH")]}, t3)
+    assert e.markets[(EX, "ETH")].trip_bought == D("5000000")                            # a trip still open
+    again = MarketMaker(learner(settings), store, settings.local_exchanges)
+    await again.restore()
+    assert again.markets[KEY].mem_at == t2                       # faded to its last round trip
+    for key in (KEY, (EX, "ETH")):
+        a, b = e.markets[key], again.markets[key]
+        again._fade(b, a.mem_at)                                   # the live one has faded on since
+        assert abs(a.mem_sum - b.mem_sum) < D("1e-20") and abs(a.mem_trips - b.mem_trips) < D("1e-20")
+        assert (a.trip_bought, a.trip_realized) == (b.trip_bought, b.trip_realized)
+    await again.reset()
+    assert again.markets[KEY].mem_trips == 0 and again.learned_pct(again.markets[KEY]) == 0

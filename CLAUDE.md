@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 ## Project
-Paper **market-making** web app on Iranian (local) crypto exchanges. Every market is **one coin on one local exchange**, run on its own: the app rests a paper bid and ask one price step inside that market's best bid and ask, and earns the gap when both sides fill. It uses **only that market's own order book and its own recent trades**.
+**depocrypt**: a paper **market-making** web app on Iranian (local) crypto exchanges. Every market is **one coin on one local exchange**, run on its own: the app rests a paper bid and ask one price step inside that market's best bid and ask, and earns the gap when both sides fill. It uses **only that market's own order book and its own recent trades**.
 
 **No arbitrage, no lead-lag, no comparison of any kind between exchanges.** No international exchanges, no USDT/TMN conversion, no fair value, no premium. Never add logic that reads one exchange's data to decide on another.
 
@@ -158,7 +158,7 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
 - **Ages ("5s ago") use the server's clock, not the browser's**: `useNow()` returns the browser time plus the offset measured from the `clock` event. With the browser's own clock, a browser that runs behind the server shows "0s ago" everywhere for ever (it looks frozen while it is live). Clock times (`dateTime()`) are still shown in the viewer's time zone.
 
 ### Login
-- A simple login page (`/login`) with username + password. One user, defined in `.env`:
+- A simple login page (`/login`): the name **depocrypt**, the tagline "the real high frequency trading crypto bot-trading" running right to left (`Marquee` in `app/login/page.tsx`, CSS in `globals.css`; static under `prefers-reduced-motion`), then username + password. One user, defined in `.env`:
   ```
   ADMIN_USERNAME=admin
   ADMIN_PASSWORD=change-me

@@ -1,4 +1,4 @@
-# Market Maker (paper)
+# depocrypt
 
 Paper market making on Iranian exchanges (Nobitex, Wallex, Tabdeal by default; Bitpin optional). Every market is one
 coin on one exchange, run on its own: the app rests a paper bid and ask one price step inside that

@@ -36,7 +36,7 @@ export function AppHeader() {
   return (
     <header className="sticky top-0 z-20 border-b bg-background/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
-        <Link href="/" className="font-semibold tracking-tight">Market Maker · paper</Link>
+        <Link href="/" className="font-semibold tracking-tight">depocrypt</Link>
         {/* Phones: the tabs take a full row of their own below the title (order-last), and scroll
             sideways if a screen is too narrow even for the short labels. */}
         <div className="order-last -mx-4 w-[calc(100%+2rem)] overflow-x-auto px-4 [scrollbar-width:none] sm:order-none sm:mx-0 sm:w-auto sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">

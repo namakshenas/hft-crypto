@@ -7,6 +7,21 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+const TAGLINE = "the real high frequency trading crypto bot-trading";
+const COPIES = 4;   // two per half of the track, so the loop is seamless at any card width
+
+/** The tagline running right to left (static under prefers-reduced-motion). */
+function Marquee({ text }: { text: string }) {
+  return (
+    <div className="marquee text-sm text-muted-foreground">
+      <span className="sr-only">{text}</span>
+      <div className="marquee-track" aria-hidden="true">
+        {Array.from({ length: COPIES }, (_, i) => <span key={i}>{text}</span>)}
+      </div>
+    </div>
+  );
+}
+
 function LoginForm() {
   const params = useSearchParams();
   const [username, setUsername] = useState("");
@@ -42,7 +57,8 @@ function LoginForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>Market Maker · paper</CardTitle>
+        <CardTitle className="text-2xl tracking-tight">depocrypt</CardTitle>
+        <Marquee text={TAGLINE} />
         <CardDescription>Sign in to continue.</CardDescription>
       </CardHeader>
       <CardContent>

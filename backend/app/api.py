@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
             await db.close()
 
 
-app = FastAPI(title="Market maker (paper)", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="depocrypt", version="2.0.0", lifespan=lifespan)
 
 
 def collector() -> Collector:

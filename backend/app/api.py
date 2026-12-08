@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -17,6 +18,7 @@ from .auth import (COOKIE_NAME, RateLimiter, SessionGuard, check_credentials, cl
 from .collector import Collector, Hub, dumps, to_jsonable
 from .config import load_settings
 from .db import Database
+from .export import clamp_offset, fills_filename, fills_xlsx
 from .book import HUNDRED
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
@@ -209,6 +211,21 @@ async def markets():
 @private.get("/portfolio")
 async def portfolio():
     return json_response(collector().portfolio_view())
+
+
+@private.get("/paper/fills.xlsx")
+async def fills_export(tz_offset_minutes: int = 0):
+    """Every stored paper fill as an Excel file, newest first. `tz_offset_minutes`: the viewer's
+    UTC offset (Tehran +210), so the times match what the page shows."""
+    minutes = clamp_offset(tz_offset_minutes)
+    rows = await collector().engine.store.load_fills()
+    body = await asyncio.to_thread(fills_xlsx, rows, minutes)
+    name = fills_filename(datetime.now(timezone.utc), minutes)
+    return Response(
+        content=body,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+    )
 
 
 @private.post("/paper/reset")

@@ -18,7 +18,7 @@ const LiveContext = createContext<LiveState>({ meta: null, snapshot: null, conn:
 
 export const useLive = () => useContext(LiveContext);
 
-function toLogin() {
+export function toLogin() {
   const next = window.location.pathname + window.location.search;
   window.location.assign(next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login");
 }

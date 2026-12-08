@@ -10,6 +10,7 @@ dependencies = [
     "asyncpg>=0.30",
     "PyYAML>=6.0",
     "python-dotenv>=1.0",
+    "openpyxl>=3.1.5",
 ]
 
 [dependency-groups]

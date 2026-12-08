@@ -44,7 +44,7 @@ def client():
 def test_routes_require_session(client):
     assert client.get("/api/health").status_code == 200
     for path in ["/api/meta", "/api/prices", "/api/markets", "/api/portfolio", "/api/status",
-                 "/api/snapshot", "/api/stream"]:
+                 "/api/snapshot", "/api/stream", "/api/paper/fills.xlsx"]:
         assert client.get(path).status_code == 401, path
 
 
@@ -97,3 +97,14 @@ def test_paper_reset_needs_session_and_confirm(client):
     assert client.post("/api/paper/reset", data={"confirm": "RESET"}).status_code == 400   # form post
     r = client.post("/api/paper/reset", json={"confirm": "RESET"})
     assert r.status_code == 200 and r.json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
+
+
+def test_fills_export_downloads_an_xlsx(client):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password"}).status_code == 200
+    r = client.get("/api/paper/fills.xlsx?tz_offset_minutes=210")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert r.headers["content-disposition"].startswith('attachment; filename="fills-')
+    assert load_workbook(BytesIO(r.content))["Fills"]["B1"].value == "Time (UTC+03:30)"

@@ -6,7 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Ex, PageTitle, Section, Signed, StaleBadge, Stat, Waiting } from "@/components/common";
 import { Button } from "@/components/ui/button";
-import { apiFetch, useLive } from "@/components/live-provider";
+import { Download } from "lucide-react";
+import { apiFetch, toLogin, useLive } from "@/components/live-provider";
 import { dateTime, duration, num, pct, price, qty, signClass, toman } from "@/lib/format";
 import type { Fill, InventoryRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -157,6 +158,37 @@ function ResetButton() {
   );
 }
 
+/** Downloads every stored fill (not only the 100 shown) as an Excel file. Times are written at
+ *  this browser's UTC offset, so they match the table. */
+function ExportFillsButton() {
+  const [busy, setBusy] = useState(false);
+  async function download() {
+    setBusy(true);
+    try {
+      const offset = -new Date().getTimezoneOffset();
+      const res = await fetch(`/api/paper/fills.xlsx?tz_offset_minutes=${offset}`, { credentials: "same-origin", cache: "no-store" });
+      if (res.status === 401) return toLogin();
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "fills.xlsx";
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      toast.error("Export failed", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Button variant="outline" size="sm" onClick={download} disabled={busy}>
+      <Download /> {busy ? "Exporting…" : "Export to Excel"}
+    </Button>
+  );
+}
+
 export default function PortfolioPage() {
   const { meta, snapshot } = useLive();
   if (!meta || !snapshot) return <Waiting what="portfolio" />;
@@ -221,7 +253,11 @@ export default function PortfolioPage() {
         </Table>
       </Section>
 
-      <Section title="Fills" description="Every paper fill, newest first (last 100). Maker = one of our resting quotes; taker = a market sell (timeout or stop loss).">
+      <Section
+        title="Fills"
+        description="Every paper fill, newest first (last 100 here; the Excel export has all of them). Maker = one of our resting quotes; taker = a market sell (timeout or stop loss)."
+        action={<ExportFillsButton />}
+      >
         <FillsTable rows={fills} />
       </Section>
     </>

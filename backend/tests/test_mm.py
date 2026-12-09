@@ -558,3 +558,52 @@ async def test_memory_is_rebuilt_from_the_stored_fills_and_cleared_by_a_reset(se
         assert (a.trip_bought, a.trip_realized) == (b.trip_bought, b.trip_realized)
     await again.reset()
     assert again.markets[KEY].mem_trips == 0 and again.learned_pct(again.markets[KEY]) == 0
+
+
+# ---------------------------------------------------------------- smallest buy
+
+async def test_no_buy_smaller_than_the_minimum(settings):
+    assert settings.mm.min_buy_tmn == D("500000")                  # the default
+    e = engine(settings)
+    m = await start(e)
+    hist = history(T0)
+    # 4 x 99,850 = 399,400 Toman traded at or below our bid: too small, nothing is bought
+    t1 = T0 + timedelta(seconds=10)
+    hist = hist + [tr("s1", 99850, 4, t1)]
+    assert await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1) == []
+    assert m.inv_qty == 0 and m.bid is not None
+    # two new trades together worth 599,100 Toman: bought, at our price
+    t2 = T0 + timedelta(seconds=20)
+    hist = hist + [tr("s2", 99850, 3, t2), tr("s3", 99900, 3, t2)]
+    ev = await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert [(x["side"], x["qty"], x["price"]) for x in ev] == [("buy", D("6"), D("99901"))]
+    assert ev[0]["notional_tmn"] >= D("500000")
+    # a book that traded through the bid fills it in full, as before
+    t3 = T0 + timedelta(seconds=30)
+    bid = m.bid
+    ev = await e.on_tick({KEY: book(bid=99800, ask=99901, t=t3)}, {KEY: hist}, t3)
+    assert ev[0]["qty"] == bid.qty
+
+
+async def test_no_top_up_bid_smaller_than_the_minimum(settings):
+    # one order per market, minimum 3M: a partial fill of 2.4M leaves 2.6M to top up -> no bid
+    s = replace(settings, mm=replace(settings.mm, max_inventory_tmn=D("5000000"), min_buy_tmn=D("3000000")))
+    e = engine(s)
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99850, 30, t1)]                 # 30 x 99,901 = 2,997,030: under 3M
+    assert await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1) == []
+    t2 = T0 + timedelta(seconds=20)
+    hist = hist + [tr("s2", 99850, 24, t2), tr("s3", 99850, 7, t2)]   # 31 x 99,901 = 3,096,931
+    ev = await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert [x["qty"] for x in ev] == [D("31")]
+    assert m.bid is None and "inventory full" in m.status         # 5M - 3.1M = 1.9M left: under 3M
+    assert m.ask is not None                                       # the ask still sells it
+
+
+def test_minimum_buy_is_never_above_the_quote_size(tmp_path):
+    from app.config import load_settings
+    from .conftest import TEST_CONFIG
+    p = tmp_path / "config.yaml"
+    p.write_text(TEST_CONFIG.replace("order_size_tmn: 5000000", "order_size_tmn: 5000000\n  min_buy_tmn: 9000000"))
+    assert load_settings(p).mm.min_buy_tmn == D("5000000")

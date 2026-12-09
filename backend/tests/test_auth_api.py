@@ -60,6 +60,7 @@ def test_login_flow(client):
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
     mm, exs = meta["mm"], meta["exchanges"]     # Settings page (real config.yaml)
     assert mm["order_size_tmn"] == "5000000" and mm["depth_levels"] == 20
+    assert mm["min_buy_tmn"] == "500000" and mm["learning_weight"] == "0.25"
     assert exs["bitpin"]["max_quoted_markets"] == 2 and exs["bitpin"]["own_max_quoted"] is True
     assert {r["exchange"] for r in meta["fee_report"]} == set(meta["local_exchanges"])
     for k in ("international_exchanges", "quote_stablecoin", "strategy"):

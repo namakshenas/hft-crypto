@@ -21,6 +21,8 @@ Every tick (10 s), per market:
      dominate, the bid fills and the ask doesn't);
    - per exchange the best `max_quoted_markets` (captured gap after fees x trades per minute)
      get a bid, up to `max_inventory_tmn` held (one order: no buying more of what is held);
+   - no buy smaller than `min_buy_tmn`: no bid for less, and a bid fills from trades only when
+     they add up to at least that much (a book that traded through it fills it in full);
    - any market holding coin gets an ask to sell it, never below break-even (cost + buy fees +
      the sell's maker fee). Held longer than `inventory_max_hold_minutes`: no new bid, and the
      ask follows the best ask even below break-even (a maker exit, reason `timeout`: it saves
@@ -470,7 +472,7 @@ class MarketMaker:
                 o = m.bid
                 traded = sum((t.qty for t in new if t.price <= o.price), ZERO)
                 qty = o.qty if (q is not None and q.ask <= o.price) else min(o.qty, traded)
-                if qty > 0:
+                if qty > 0 and qty * o.price >= mm.min_buy_tmn:     # smaller trades buy nothing
                     events.append(await self._fill(m, "buy", o.price, qty, "maker", "quote", now))
             if m.ask is not None:
                 o = m.ask
@@ -571,7 +573,7 @@ class MarketMaker:
             cost = spend * (1 + self.s.maker_fee(m.exchange))
             if pull_bid:
                 notes.append("bid pulled: sellers heavy")
-            elif spend < mm.order_size_tmn / 2:
+            elif spend < mm.order_size_tmn / 2 or spend < mm.min_buy_tmn:
                 notes.append("inventory full")
             elif free < cost:
                 notes.append("no free Toman")

@@ -34,6 +34,11 @@ mm:
   # that already holds its order gets no second bid (buying more into a falling market is where
   # most of the forced exits came from). A small partial fill is topped up to one order.
   max_inventory_tmn: 5000000
+  # Smallest buy, in Toman. No bid for less (a top-up of a partly filled order included), and a
+  # resting bid is filled by the market's new trades only when they add up to at least this
+  # much at or below its price; smaller trades buy nothing. A book that trades through the bid
+  # fills it in full. Sells are never held back by it. At most order_size_tmn; 0 = off.
+  min_buy_tmn: 500000
   # Quotes sit one price step inside the best bid and ask. Quote only when that captured gap
   # (our ask - our bid) is at least 2 maker fees (buy + sell) + min_edge_pct, and the book's own
   # gap is at most max_spread_pct (a wider book is a dead market).

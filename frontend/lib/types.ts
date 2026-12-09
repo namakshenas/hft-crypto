@@ -21,6 +21,7 @@ export interface Meta {
   mm: {
     order_size_tmn: Dec;
     max_inventory_tmn: Dec;
+    min_buy_tmn: Dec;                // smallest buy: no bid and no bid fill for less (0 = off)
     min_edge_pct: Dec;
     max_spread_pct: Dec;
     min_trades_per_minute: Dec;

@@ -71,7 +71,7 @@ Evaluated every tick, per market. All numbers are defaults in `config.yaml` (`mm
 
 **Ranking:** `score = (captured_pct − 2 × maker% + learning_weight × memory) × trades per minute`. Per exchange, the best `max_quoted_markets` **among the markets that can quote this tick** (trades fetched, not in cooldown) get a bid, so a market that missed its trades call doesn't hold a slot empty (`exchanges.<name>.max_quoted_markets`: Nobitex, Wallex, Tabdeal **4**, Bitpin **2**; else the `mm.max_quoted_markets` default **3**). Each quoted market needs a trades call every tick, so this is capped by the trades budget.
 
-**The bid.** `order_size_tmn` (default **5,000,000**) Toman of coin, capped by `max_inventory_tmn` (default **5,000,000** = **one order per market**: a market that holds its order is not bought again until it is sold; a small partial fill is topped up to one order; no bid when less than half an order fits) and by the exchange's free Toman. Every bid placed **reserves** its Toman (plus maker fee) from the exchange's cash for that tick, so bids filling together can never overdraw it. No bid when:
+**The bid.** `order_size_tmn` (default **5,000,000**) Toman of coin, capped by `max_inventory_tmn` (default **5,000,000** = **one order per market**: a market that holds its order is not bought again until it is sold; a small partial fill is topped up to one order; no bid when less than half an order fits) and by the exchange's free Toman. **No buy smaller than `min_buy_tmn`** (default **500,000**; at most the order size; 0 = off): no bid for less (a top-up included), and a bid fills from trades only when they add up to at least that much (see Fills); selling is never held back by it. Every bid placed **reserves** its Toman (plus maker fee) from the exchange's cash for that tick, so bids filling together can never overdraw it. No bid when:
 - the book is sellers heavy: `imbalance = (bid qty − ask qty) / (bid qty + ask qty)` over the top `imbalance_levels` (default **5**) is ≤ −`imbalance_pull` (default **0.6**);
 - the market is past its hold limit or in its re-entry cooldown (both below).
 
@@ -79,7 +79,7 @@ Evaluated every tick, per market. All numbers are defaults in `config.yaml` (`mm
 
 **Fills (each tick, before re-quoting):**
 - A quote is placed only on a market whose trades were fetched this tick (`synced`); the next fetch then tells which trades came after it. The first fetch of a market is only a baseline (never fills).
-- A resting bid at P fills from **new** trades (keys not seen before) at price ≤ P, up to their total quantity; it fills in full if the book now shows an ask ≤ P (traded through). Asks mirror this (≥ P, or a bid ≥ P), never more than held.
+- A resting bid at P fills from **new** trades (keys not seen before) at price ≤ P, up to their total quantity, but only when that is worth at least `min_buy_tmn` (smaller trades buy nothing); it fills in full if the book now shows an ask ≤ P (traded through). Asks mirror this (≥ P, or a bid ≥ P), never more than held.
 - Maker fee at the quote's own price. Then every quote is cancelled and placed again from the current book.
 
 **Inventory risk**, in three steps (times counted from when the market went from nothing to holding):

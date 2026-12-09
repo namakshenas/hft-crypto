@@ -119,6 +119,8 @@ function sections(m: Meta) {
       help: <>Paper Toman each local exchange starts with. Total: {toman(p.starting_capital_tmn)} TMN.</> },
     { label: "Quote size", key: "mm.order_size_tmn", value: toman(mm.order_size_tmn),
       help: "Toman per bid. An ask sells up to this much (all of it when what is held is at most 1.5× this)." },
+    { label: "Smallest buy", key: "mm.min_buy_tmn", value: Number(mm.min_buy_tmn) > 0 ? toman(mm.min_buy_tmn) : "off",
+      help: "No buy smaller than this. No bid is placed for less (a top-up of a partly filled order included), and a resting bid is filled by the market's new trades only when they add up to at least this much at or below its price; smaller trades buy nothing. A book that trades through the bid still fills it in full. Selling is never held back by it." },
   ];
 
   const markets: Row[] = [

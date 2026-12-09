@@ -39,6 +39,12 @@ in % of the Toman bought in which a trip's weight halves every `learning_half_li
 gap before it is bid again (until the memory fades), one that earned ranks higher. A good memory
 never lowers the gap needed: the fees must still be paid by the gap.
 
+Adaptive edge: the edge a market needs over the fees is not fixed at `min_edge_pct`. Per exchange
+it rises to what would have paid for that exchange's own recent forced exits: their losses
+divided by the Toman its ordinary ask sales brought in (plus `adaptive_edge_prior_orders` orders,
+so a single exit moves it little), both fading with `adaptive_edge_half_life_hours`. Never below
+`min_edge_pct`, never above `adaptive_edge_max_pct`. With no new forced exits it falls back.
+
 Spot only: it starts with Toman on each exchange and can only sell coin it has bought.
 """
 from __future__ import annotations
@@ -247,6 +253,11 @@ class MarketMaker:
         self.winning_sells = 0
         self.maker_fills = 0
         self.first_fill_at: datetime | None = None
+        # adaptive edge, per exchange (see `edge_pct`): faded Toman lost by forced exits, faded
+        # Toman brought in by ordinary ask sales, and the time both are faded to
+        self.edge_loss: dict[str, Decimal] = {}
+        self.edge_sold: dict[str, Decimal] = {}
+        self.edge_at: dict[str, datetime] = {}
         self.recent_fills: deque[dict] = deque(maxlen=200)
         self.new_trades: list[Trade] = []          # this tick's new trades (stored by the collector)
 
@@ -263,7 +274,7 @@ class MarketMaker:
             if m is None:   # an exchange or coin no longer in .env: still count its cash and PnL
                 m = self.markets.setdefault((r["exchange"], r["symbol"]), Market(r["exchange"], r["symbol"]))
                 self.cash.setdefault(r["exchange"], ZERO)
-            self._book(m, r["side"], r["price"], r["qty"], r["fee_tmn"], r["liquidity"], r["ts"])
+            self._book(m, r["side"], r["price"], r["qty"], r["fee_tmn"], r["liquidity"], r["ts"], r["reason"])
             if r["reason"] != "quote":          # a forced exit: its re-entry cooldown survives a restart
                 self._start_cooldown(m, r["reason"], r["ts"])
             self.recent_fills.appendleft(r)
@@ -276,7 +287,7 @@ class MarketMaker:
 
     # ------------------------------------------------------------------ accounting
     def _book(self, m: Market, side: str, price: Decimal, qty: Decimal, fee: Decimal, liquidity: str,
-              ts: datetime) -> Decimal:
+              ts: datetime, reason: str = "quote") -> Decimal:
         """Apply one fill to cash, inventory and totals. Returns the realized PnL (sells)."""
         notional = price * qty
         realized = ZERO
@@ -297,6 +308,7 @@ class MarketMaker:
             m.inv_cost -= cost_part
             m.inv_fees -= fee_part
             m.trip_realized += realized
+            self._edge_note(m.exchange, notional, realized, reason, ts)
             if m.inv_qty <= 0:
                 m.inv_qty = m.inv_cost = m.inv_fees = ZERO
                 m.inv_since = None
@@ -318,7 +330,7 @@ class MarketMaker:
                     now: datetime) -> dict:
         fee_rate = self.s.maker_fee(m.exchange) if liquidity == "maker" else self.s.taker_fee(m.exchange)
         fee = price * qty * fee_rate
-        realized = self._book(m, side, price, qty, fee, liquidity, now)
+        realized = self._book(m, side, price, qty, fee, liquidity, now, reason)
         fill = Fill(ts=now, exchange=m.exchange, symbol=m.symbol, side=side, price=price, qty=qty,
                     notional_tmn=price * qty, fee_tmn=fee, liquidity=liquidity, reason=reason,
                     realized_tmn=realized, inv_qty_after=m.inv_qty, inv_cost_after=m.inv_cost)
@@ -357,6 +369,48 @@ class MarketMaker:
         n = m.mem_trips + self.s.mm.learning_prior_trips
         return m.mem_sum / n if n > 0 else ZERO
 
+    # ------------------------------------------------------------------ adaptive edge
+    def _edge_fade(self, ex: str, ts: datetime) -> None:
+        """Bring an exchange's forced-exit losses and ask sales forward to `ts` (both halve per
+        half-life, so with nothing new the edge falls back as the prior orders take over)."""
+        at = self.edge_at.get(ex)
+        hl = self.s.mm.adaptive_edge_half_life_hours
+        if at is not None and ts > at and hl > 0 and (self.edge_loss.get(ex) or self.edge_sold.get(ex)):
+            f = HALF ** (Decimal(str((ts - at).total_seconds())) / 3600 / hl)
+            self.edge_loss[ex] = self.edge_loss.get(ex, ZERO) * f
+            self.edge_sold[ex] = self.edge_sold.get(ex, ZERO) * f
+            if self.edge_loss[ex] < 1 and self.edge_sold[ex] < 1:       # under one Toman: forgotten
+                self.edge_loss[ex] = self.edge_sold[ex] = ZERO
+        if at is None or ts > at:
+            self.edge_at[ex] = ts
+
+    def _edge_note(self, ex: str, notional: Decimal, realized: Decimal, reason: str, ts: datetime) -> None:
+        """One sell: an ordinary ask sale adds its Toman, a forced exit adds what it lost."""
+        self._edge_fade(ex, ts)
+        if reason == "quote":
+            self.edge_sold[ex] = self.edge_sold.get(ex, ZERO) + notional
+        elif realized < 0:
+            self.edge_loss[ex] = self.edge_loss.get(ex, ZERO) - realized
+
+    def edge_pct(self, ex: str) -> Decimal:
+        """The edge a market of `ex` needs over 2 maker fees right now, in %: what would have paid
+        for the exchange's own recent forced exits, between `min_edge_pct` and
+        `adaptive_edge_max_pct` (max <= min = fixed at `min_edge_pct`)."""
+        mm = self.s.mm
+        if mm.adaptive_edge_max_pct <= mm.min_edge_pct:
+            return mm.min_edge_pct
+        base = self.edge_sold.get(ex, ZERO) + mm.adaptive_edge_prior_orders * mm.order_size_tmn
+        if base <= 0:
+            return mm.min_edge_pct
+        return min(mm.adaptive_edge_max_pct, max(mm.min_edge_pct, self.edge_loss.get(ex, ZERO) / base * HUNDRED))
+
+    def _fade_all(self, now: datetime) -> None:
+        """Bring every market's memory and every exchange's edge forward to `now`."""
+        for m in self.markets.values():
+            self._fade(m, now)
+        for ex in list(self.edge_at):
+            self._edge_fade(ex, now)
+
     # ------------------------------------------------------------------ evaluation
     def evaluate(self, m: Market, q: Quote | None) -> Eval:
         mm = self.s.mm
@@ -371,7 +425,8 @@ class MarketMaker:
         b, a = q.bid + step, q.ask - step
         fees_pct = 2 * self.s.maker_fee(m.exchange) * HUNDRED
         learned = mm.learning_weight * e.learned_pct        # added to the market's edge
-        base = fees_pct + mm.min_edge_pct
+        edge = self.edge_pct(m.exchange)                    # min_edge_pct, or more after forced exits
+        base = fees_pct + edge
         e.required_pct = base + max(ZERO, -learned)         # a good memory never lowers it
         if b >= a:
             e.reason = "no room inside the best bid and ask"
@@ -382,6 +437,8 @@ class MarketMaker:
             e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
         elif e.captured_pct < base:
             e.reason = "gap too narrow for 2 maker fees + edge"
+            if e.captured_pct >= fees_pct + mm.min_edge_pct:
+                e.reason += f" (edge here is {edge:.2f}% after recent forced exits)"
         elif e.captured_pct < e.required_pct:
             e.reason = (f"memory: its round trips averaged {e.learned_pct:+.2f}%, "
                         f"so it needs a gap of {e.required_pct:.2f}%")
@@ -416,6 +473,7 @@ class MarketMaker:
         """Per exchange, the coins whose recent trades to fetch this tick, most needed first:
         markets with quotes out or coin held, then the best new candidates, then one market whose
         trade activity is unknown or oldest (so every market gets measured in turn)."""
+        self._fade_all(now)     # first thing in a tick: also right after a restart, hours later
         out: dict[str, list[str]] = {}
         for ex in self.exchanges:
             first = list(self.priority_symbols(ex))
@@ -454,12 +512,12 @@ class MarketMaker:
         events: list[dict] = []
         self.new_trades = []
         mm = self.s.mm
+        self._fade_all(now)
 
         for m in self.markets.values():
             q = books.get(m.key)
             got = trades.get(m.key)
             m.trades_error = errors.get(m.key)
-            self._fade(m, now)
             new: list[Trade] = []
             if got is not None:
                 first_fetch = not m.seen
@@ -653,6 +711,7 @@ class MarketMaker:
             value = sum((m.mark_value if m.mark_value is not None else m.inv_cost for m in ms if m.inv_qty > 0), ZERO)
             out[ex] = {
                 "allocation": self.s.capital_for(ex),
+                "edge_pct": self.edge_pct(ex),      # the edge its markets need now (adaptive)
                 "cash": self.cash.get(ex, ZERO),
                 "inventory_cost": sum((m.inv_cost for m in ms), ZERO),
                 "inventory_value": value,

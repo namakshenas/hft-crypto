@@ -44,6 +44,17 @@ mm:
   # gap is at most max_spread_pct (a wider book is a dead market).
   min_edge_pct: 0.1
   max_spread_pct: 3.0
+  # Adaptive edge. min_edge_pct is the lowest edge; per exchange the edge in effect rises to
+  # what would have paid for that exchange's own recent forced exits:
+  #   their losses / (Toman brought in by its ordinary ask sales + prior orders x order size)
+  # never above adaptive_edge_max_pct (at or below min_edge_pct = off, the edge stays fixed).
+  # Losses and sales both halve every adaptive_edge_half_life_hours (0 = never), so without new
+  # forced exits the edge falls back. adaptive_edge_prior_orders ordinary sales are assumed on
+  # top, so one small exit changes nothing: with 10, one market exit (about -40,000) gives
+  # 0.08% (no change), three give 0.24%, one stop loss (about -125,000) gives 0.25%.
+  adaptive_edge_max_pct: 0.3
+  adaptive_edge_half_life_hours: 2
+  adaptive_edge_prior_orders: 10
   # Fills need trades: skip markets with fewer of their own trades than this per minute,
   # counted over activity_window_minutes from the exchange's recent-trades list.
   min_trades_per_minute: 0.5

@@ -4,6 +4,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Ex, PageTitle, Section, Waiting } from "@/components/common";
 import { useLive } from "@/components/live-provider";
 import { num, pct, toman } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { Meta } from "@/lib/types";
 
 /** One setting: its value, the key it comes from and what it does. */
@@ -61,11 +62,12 @@ function sections(m: Meta) {
   const perExchange = Object.values(p.capital_split);
   const equalSplit = perExchange.length > 0 && perExchange.every((v) => v === perExchange[0]);
 
+  const adaptiveOn = Number(mm.adaptive_edge_max_pct) > Number(mm.min_edge_pct);
   const quoting: Row[] = [
     { label: "Where quotes sit", value: "1 step inside",
       help: "Our bid = best bid + one price step, our ask = best ask − one price step (the step is the smallest increment seen in that book). Nothing ahead of us in the queue, so the market's next sellers / buyers meet our quotes first. Inside the hold limit the ask never rests below break-even (cost + buy fee + sell fee); losing exits are left to the hold limits and the stop loss." },
     { label: "Minimum edge", key: "mm.min_edge_pct", value: pct(mm.min_edge_pct, 2, false),
-      help: <>A market is quoted only when the gap our quotes capture (our ask − our bid) is at least 2 maker fees (buy + sell) + this. With the fees below that is the &quot;gap needed&quot; per exchange.</> },
+      help: <>A market is quoted only when the gap our quotes capture (our ask − our bid) is at least 2 maker fees (buy + sell) + the edge. This is the lowest edge{adaptiveOn ? "; after forced exits an exchange's edge rises above it (Adaptive edge below)" : ""}. With the fees below that is the &quot;gap needed&quot; per exchange.</> },
     { label: "Widest book", key: "mm.max_spread_pct", value: pct(mm.max_spread_pct, 1, false),
       help: "A book whose own gap is wider than this is treated as a dead market and not quoted." },
     { label: "Minimum activity", key: "mm.min_trades_per_minute", value: `${num(mm.min_trades_per_minute, 1)} / min`,
@@ -113,6 +115,17 @@ function sections(m: Meta) {
       help: "This many imaginary round trips with a result of 0 are mixed into every market's average, so one or two trips cannot swing it: a market with little history stays near neutral." },
   ];
 
+  const edgeHalfLife = Number(mm.adaptive_edge_half_life_hours);
+  const priorTmn = Number(mm.adaptive_edge_prior_orders) * Number(mm.order_size_tmn);
+  const adaptive: Row[] = [
+    { label: "Highest edge", key: "mm.adaptive_edge_max_pct", value: adaptiveOn ? pct(mm.adaptive_edge_max_pct, 2, false) : "off",
+      help: <>The edge is not fixed. On each exchange it rises to what would have paid for that exchange&apos;s own recent forced exits: their losses ÷ the Toman its ordinary ask sales brought in. It never goes below the minimum edge ({pct(mm.min_edge_pct, 2, false)}) and never above this. A higher edge means only wider gaps get a bid there: fewer trades, and each win covers more of a loss. At or below the minimum edge = off (the edge stays fixed).</> },
+    { label: "Edge half-life", key: "mm.adaptive_edge_half_life_hours", value: edgeHalfLife > 0 ? `${num(mm.adaptive_edge_half_life_hours, 0)} h` : "never fades",
+      help: "How fast it reacts and forgets: the losses and the sales both count half as much after this long. With no new forced exits the edge falls back to the minimum." },
+    { label: "Prior orders", key: "mm.adaptive_edge_prior_orders", value: num(mm.adaptive_edge_prior_orders, 0),
+      help: <>This many orders of ordinary sales ({toman(priorTmn)} TMN) are always assumed on top, so one small exit changes nothing.{priorTmn > 0 ? <> With {num(mm.adaptive_edge_prior_orders, 0)} and no sales yet: one sale at market (about −40,000) gives {pct(4000000 / priorTmn, 2, false)}, three give {pct(12000000 / priorTmn, 2, false)}, one stop loss (about −125,000) gives {pct(12500000 / priorTmn, 2, false)}.</> : null}</> },
+  ];
+
   const capital: Row[] = [
     { label: equalSplit ? "Capital per exchange" : "Starting capital", key: equalSplit ? "paper.capital_per_exchange_tmn" : "paper.starting_capital_tmn",
       value: toman(equalSplit ? perExchange[0] : p.starting_capital_tmn),
@@ -138,11 +151,11 @@ function sections(m: Meta) {
       help: "Other names to try when an exchange lists a coin under an old ticker (e.g. GRAM is the former TON)." },
   ];
 
-  return { quoting, fills, risk, memory, capital, markets };
+  return { quoting, fills, risk, adaptive, memory, capital, markets };
 }
 
 export default function SettingsPage() {
-  const { meta } = useLive();
+  const { meta, snapshot } = useLive();
   if (!meta) return <Waiting what="settings" />;
   const s = sections(meta);
   const feeRow = new Map(meta.fee_report.map((r) => [r.exchange, r]));
@@ -169,6 +182,10 @@ export default function SettingsPage() {
         <SettingsTable rows={s.risk} />
       </Section>
 
+      <Section title="Adaptive edge" description="The strategy adjusting one of its own rules. Each exchange's edge follows its own forced exits only; nothing is compared between exchanges. The edge in effect now is in the Local exchanges table below. Rebuilt from the stored fills at every start, cleared by a simulation reset.">
+        <SettingsTable rows={s.adaptive} />
+      </Section>
+
       <Section title="Memory" description="Learning from results. Each market learns only from its own finished round trips; nothing is shared between markets or exchanges. Rebuilt from the stored fills at every start, cleared by a simulation reset.">
         <SettingsTable rows={s.memory} />
       </Section>
@@ -183,7 +200,7 @@ export default function SettingsPage() {
 
       <Section
         title="Local exchanges"
-        description="Fees are placeholders until verified on each exchange (including volume tiers). Round trip = 2 maker fills; gap needed = round trip + minimum edge. Request budgets keep each exchange's rate limit."
+        description="Fees are placeholders until verified on each exchange (including volume tiers). Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit."
       >
         <Table>
           <TableHeader>
@@ -193,6 +210,7 @@ export default function SettingsPage() {
               <TableHead className="text-right">Maker</TableHead>
               <TableHead className="text-right">Taker</TableHead>
               <TableHead className="text-right">Round trip</TableHead>
+              <TableHead className="text-right" title="The edge in effect on this exchange right now (mm.min_edge_pct up to mm.adaptive_edge_max_pct)">Edge now</TableHead>
               <TableHead className="text-right">Gap needed</TableHead>
               <TableHead className="text-right" title="exchanges.<name>.max_quoted_markets, else mm.max_quoted_markets">Markets quoted</TableHead>
               <TableHead className="text-right" title="exchanges.<name>.trade_requests_per_minute">Trades calls / min</TableHead>
@@ -205,6 +223,8 @@ export default function SettingsPage() {
               const cfg = meta.exchanges[ex];
               const fr = feeRow.get(ex);
               const map = cfg ? Object.entries(cfg.symbol_map) : [];
+              const edge = snapshot?.portfolio.exchanges[ex]?.edge_pct ?? meta.mm.min_edge_pct;
+              const raised = Number(edge) > Number(meta.mm.min_edge_pct);
               return (
                 <TableRow key={ex}>
                   <TableCell><Ex name={ex} /></TableCell>
@@ -212,7 +232,8 @@ export default function SettingsPage() {
                   <TableCell className="num">{cfg ? feePct(cfg.maker_fee) : "—"}</TableCell>
                   <TableCell className="num">{cfg ? feePct(cfg.taker_fee) : "—"}</TableCell>
                   <TableCell className="num">{fr ? pct(fr.round_trip_fee_pct, 2, false) : "—"}</TableCell>
-                  <TableCell className="num font-semibold">{fr ? pct(fr.gap_needed_pct, 2, false) : "—"}</TableCell>
+                  <TableCell className={cn("num", raised && "font-semibold text-amber-600")}>{pct(edge, 2, false)}</TableCell>
+                  <TableCell className="num font-semibold">{fr ? pct(Number(fr.round_trip_fee_pct) + Number(edge), 2, false) : "—"}</TableCell>
                   <TableCell className="num">
                     {cfg ? cfg.max_quoted_markets : "—"}
                     {cfg && !cfg.own_max_quoted && <span className="ml-1 text-muted-foreground">(default)</span>}

@@ -37,7 +37,11 @@ function Cell({ c, need, first }: { c: BookCell | null; need: number | null; fir
 export default function LivePricesPage() {
   const { meta, snapshot } = useLive();
   if (!meta || !snapshot) return <Waiting what="prices" />;
-  const need = new Map(meta.fee_report.map((r) => [r.exchange, Number(r.gap_needed_pct)]));
+  // 2 maker fees + the edge in effect on that exchange right now (it rises after forced exits)
+  const need = new Map(meta.fee_report.map((r) => {
+    const edge = snapshot.portfolio.exchanges[r.exchange]?.edge_pct;
+    return [r.exchange, edge == null ? Number(r.gap_needed_pct) : Number(r.round_trip_fee_pct) + Number(edge)];
+  }));
 
   return (
     <>
@@ -47,7 +51,7 @@ export default function LivePricesPage() {
       />
       <Section
         title="Order books"
-        description={<>Best bid (top) and ask (bottom), the book&apos;s own gap (green when it is at least the gap a quote needs on that exchange: 2 maker fees + edge), and its imbalance over the top {meta.mm.imbalance_levels} levels (+1 all buyers, −1 all sellers).</>}
+        description={<>Best bid (top) and ask (bottom), the book&apos;s own gap (green when it is at least the gap a quote needs on that exchange: 2 maker fees + the edge in effect there now), and its imbalance over the top {meta.mm.imbalance_levels} levels (+1 all buyers, −1 all sellers).</>}
       >
         <GridTable>
           <TableHeader className="bg-muted/30 [&_th]:h-8">

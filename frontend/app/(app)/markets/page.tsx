@@ -139,7 +139,7 @@ export default function MarketsPage() {
 
       <Section
         title="Gap versus fees"
-        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge{Number(mm.learning_weight) > 0 ? ", more where the market's own round trips lost" : ""}), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
+        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge{Number(mm.adaptive_edge_max_pct) > Number(mm.min_edge_pct) ? ", a higher edge on an exchange after its forced exits" : ""}{Number(mm.learning_weight) > 0 ? ", more where the market's own round trips lost" : ""}), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
       >
         <GapChart markets={markets} />
       </Section>

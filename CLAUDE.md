@@ -62,7 +62,7 @@ Evaluated every tick, per market. All numbers are defaults in `config.yaml` (`mm
 
 **A market is eligible** (may get a bid) when ALL are true:
 1. Its book is fresh and there is room inside it (our bid < our ask).
-2. `captured_pct ≥ 2 × maker fee × 100 + min_edge_pct` (default **0.1%**; with 0.20% maker fees: ≥ 0.5%).
+2. `captured_pct ≥ 2 × maker fee × 100 + edge`, where the edge is `min_edge_pct` (default **0.1%**; with 0.20% maker fees: ≥ 0.5%) or more on an exchange after forced exits (**adaptive edge**, below).
 3. Its own gap `spread_pct ≤ max_spread_pct` (default **3%**; wider = dead market).
 4. Its activity ≥ `min_trades_per_minute` (default **0.5**), measured from its own recent trades over `activity_window_minutes` (default **10**; when the list has ≥ 20 trades and doesn't reach back that far, over the span it covers).
 5. Buyers started ≥ `min_buyer_share_pct` (default **40%**; 0 = off) of those trades. Our ask is filled by buyers: where sellers dominate, the bid fills and the ask doesn't. Each trade's side comes from the market's own prices (the **tick rule**, `buyer_seller_counts`): above the previous trade's price = a buyer lifted an ask, below it = a seller hit a bid, same price = same side as before; trades before the first price change are judged by the market's own mid (at the mid, or without a book: not counted). Fewer than 4 trades with a known side say nothing: the rule doesn't block then.
@@ -88,6 +88,12 @@ Evaluated every tick, per market. All numbers are defaults in `config.yaml` (`mm
 3. Any time: unrealized ≤ −`stop_loss_pct` (default **2%**) of its cost → sell all at market, reason `stop_loss`. Unrealized counts the buy fee and the exit's taker fee (~0.45%), so the 2% stop fires after a price drop of ~1.5%.
 
 A market sale walks the bids. No decision on a stale book.
+
+**Adaptive edge** (the strategy adjusting one of its own rules; `edge_pct(exchange)`). The edge is not fixed: **per exchange** it rises to what would have paid for that exchange's own recent forced exits, `edge = losses of its forced exits ÷ (Toman brought in by its ordinary ask sales + adaptive_edge_prior_orders × order_size_tmn) × 100`, never below `min_edge_pct` and never above `adaptive_edge_max_pct` (default **0.3%**; at or below `min_edge_pct` = off).
+- A forced exit = a sell whose reason is not `quote`; only a loss counts (`−realized`). An ordinary sale = a sell with reason `quote` (its notional).
+- Losses and sales both halve every `adaptive_edge_half_life_hours` (default **2**; 0 = never) while the prior orders (default **10** = 50M Toman) stay, so with no new forced exits the edge falls back to `min_edge_pct`. With defaults and no sales: one market exit (≈ −40,000) → 0.08% (no change), three → 0.24%, one stop loss (≈ −125,000) → 0.25%.
+- A higher edge holds back **every** market of that exchange whose gap is under `2 fees + edge` (status `… (edge here is 0.24% after recent forced exits)`); other exchanges are untouched (nothing is compared between them). It adds to a market's bad memory: `required_pct = 2 fees + edge + learning_weight × its average loss`.
+- State per exchange (`edge_loss`, `edge_sold`, `edge_at`), faded at the start of every tick (`_fade_all`, also before the tick's trades calls, so a restart after hours starts right), rebuilt by replaying `mm_fills`, cleared by a reset. The edge in effect is in the snapshot (`portfolio.exchanges.<name>.edge_pct`).
 
 **Memory (learning).** Every market learns from **its own** finished round trips only (nothing is shared between markets or exchanges). Its memory is their average result in % of the Toman bought (a win at the minimum gap ≈ +0.1, a market exit ≈ −0.8):
 - **Balanced by two numbers.** A round trip's weight halves every `learning_half_life_hours` (default **24**; 0 = never forgets), so old results fade and a market pushed out by its losses is tried again. `learning_prior_trips` (default **5**) imaginary round trips at 0 are mixed in, so a market with little history stays near neutral: `memory = faded sum of results ÷ (faded number of trips + prior trips)`.
@@ -140,7 +146,7 @@ Schema in one `backend/schema.sql`, applied by the backend at every startup with
 
 ## Frontend (minimal)
 All pages sit behind the login. Built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner). The explanation of a page or card sits in a small (i) **info tip** next to its title (`PageTitle info=…`, `Section description=…`; `InfoTip` in `components/info-tip.tsx`, a Radix popover: opens on hover with a mouse, on tap on phones, from the keyboard), never as a paragraph under it:
-1. **Live prices** → **Order books**: coin × local exchange grid (a `GridTable`, see Table lines; sticky Coin column): per exchange best bid / ask, the book's own gap (green when it is at least the gap needed there) and its imbalance.
+1. **Live prices** → **Order books**: coin × local exchange grid (a `GridTable`, see Table lines; sticky Coin column): per exchange best bid / ask, the book's own gap (green when it is at least the gap needed there now: 2 maker fees + the edge in effect) and its imbalance.
 2. **Markets**, top to bottom:
    - stats (quoting now, eligible, markets whose gap pays the fees, fills);
    - a live **Gap versus fees** bar chart: captured gap ÷ gap needed per market, best first. Each bar is a row of separate 10 px squares with sharp corners (not rounded) that fills the width it gets: the track always spans 0–150%, a wider screen gets more (finer) squares, never bigger ones, spread evenly to end flush. A line two thirds along = 100%, where the gap pays 2 maker fees + edge. Dark green = quoting now, light green = pays, grey = short of it; percent rounded down;
@@ -156,7 +162,7 @@ All pages sit behind the login. Built with shadcn components (Table, Card, Badge
    - Stats: net PnL, per day, max drawdown (and now), Sharpe (Sortino), profit factor, winning round trips, average win / loss, per round trip (median time), fees (share of the PnL before fees), forced exits (share of the Toman sold), Toman traded (net % of it), winning hours (best / worst).
    - Tables: **How round trips ended** (ask filled; timeout: sold by our ask below break-even; timeout: sold at market; stop loss: sold at market), **By exchange**, **By market**: round trips, won, forced, result, average, median time. They report each exchange on its own; the strategy never compares them.
 5. **Health**: last tick, tick duration, ticks and errors since start, live SSE clients; per exchange: status, last update, latency, books fetched, trades calls in the last minute / budget, errors (order book + recent trades), errors in a row, last error (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick).
-6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Memory, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, gap needed, markets quoted, trades calls / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
+6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Adaptive edge, Memory, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, **edge now** (live, amber when raised), gap needed, markets quoted, trades calls / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfolio`, `/api/performance`, `/api/status`, `/api/paper/reset`, `/api/paper/fills.xlsx`, `/api/stream` (SSE), plus the public `/api/auth/*` and `/api/health`.
 

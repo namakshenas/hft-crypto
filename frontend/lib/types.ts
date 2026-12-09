@@ -35,6 +35,9 @@ export interface Meta {
     stop_loss_pct: Dec;
     reentry_cooldown_minutes: number;
     depth_levels: number;
+    adaptive_edge_max_pct: Dec;         // highest edge an exchange can rise to (<= min_edge_pct = off)
+    adaptive_edge_half_life_hours: Dec; // its losses and sales halve this often (0 = never)
+    adaptive_edge_prior_orders: Dec;    // orders of ordinary sales assumed on top
     learning_weight: Dec;            // memory: how much of a market's remembered result counts (0 = off)
     learning_half_life_hours: Dec;   // a round trip's weight halves this often (0 = never)
     learning_prior_trips: Dec;       // imaginary round trips at 0 mixed in
@@ -124,6 +127,7 @@ export interface InventoryRow {
 
 export interface ExchangeBalance {
   allocation: Dec;
+  edge_pct: Dec;        // the edge its markets need over 2 maker fees right now (adaptive)
   cash: Dec;
   inventory_cost: Dec;
   inventory_value: Dec;

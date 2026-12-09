@@ -607,3 +607,134 @@ def test_minimum_buy_is_never_above_the_quote_size(tmp_path):
     p = tmp_path / "config.yaml"
     p.write_text(TEST_CONFIG.replace("order_size_tmn: 5000000", "order_size_tmn: 5000000\n  min_buy_tmn: 9000000"))
     assert load_settings(p).mm.min_buy_tmn == D("5000000")
+
+
+# ---------------------------------------------------------------- adaptive edge
+# Test settings switch it off (adaptive_edge_max_pct 0); these tests use max 0.3%, half-life 2 h
+# and 10 prior orders (10 x 5M = 50M Toman). Fixed edge: 0.1%.
+
+def adaptive(settings, **mm):
+    return replace(settings, mm=replace(settings.mm, adaptive_edge_max_pct=D("0.3"), adaptive_edge_half_life_hours=D("2"),
+                                        adaptive_edge_prior_orders=D("10"), **mm))
+
+
+def sale(e, m, price, t, reason="quote"):
+    """Buy 50 coin at 100,000 (5M Toman) and sell it at `price`, without fees."""
+    e._book(m, "buy", D("100000"), D("50"), D(0), "maker", t)
+    e._book(m, "sell", D(str(price)), D("50"), D(0), "maker" if reason == "quote" else "taker", t, reason)
+
+
+def test_edge_rises_with_an_exchanges_own_forced_exit_losses(settings):
+    e = engine(adaptive(settings))
+    m = e.markets[KEY]
+    assert e.edge_pct(EX) == D("0.1")                              # nothing sold yet: the fixed edge
+    sale(e, m, 99200, T0, "timeout")                               # a market exit: -40,000 Toman
+    assert e.edge_loss[EX] == D("40000") and e.edge_pct(EX) == D("0.1")   # 40,000 / 50M = 0.08%: no change
+    sale(e, m, 99200, T0, "timeout")
+    sale(e, e.markets[(EX, "ETH")], 99200, T0, "stop_loss")        # any market of the exchange counts
+    assert e.edge_pct(EX) == D("0.24")                             # 120,000 / 50M
+    assert e.edge_pct("wallex") == D("0.1")                        # every exchange on its own
+    sale(e, m, 100100, T0)                                         # an ordinary ask sale: 5,005,000 Toman
+    assert e.edge_sold[EX] == D("5005000") and e.edge_pct(EX) == D("120000") / D("55005000") * 100
+    sale(e, m, 101000, T0, "timeout")                              # a forced exit that lost nothing adds nothing
+    assert e.edge_loss[EX] == D("120000") and e.edge_sold[EX] == D("5005000")
+    sale(e, m, 96000, T0, "stop_loss")                             # -200,000: capped at the highest edge
+    assert e.edge_pct(EX) == D("0.3")
+    assert e.exchange_balances()[EX]["edge_pct"] == D("0.3") and e.exchange_balances()["wallex"]["edge_pct"] == D("0.1")
+    # two hours later losses and sales count half; the prior orders don't fade, so the edge falls
+    e._edge_fade(EX, T0 + timedelta(hours=2))
+    assert (e.edge_loss[EX], e.edge_sold[EX]) == (D("160000"), D("2502500"))
+    assert e.edge_pct(EX) == D("0.3")                              # 160,000 / 52.5M = 0.305%: still capped
+    e._edge_fade(EX, T0 + timedelta(hours=4))
+    assert e.edge_pct(EX) == D("80000") / D("51251250") * 100      # 0.156%
+    e._edge_fade(EX, T0 + timedelta(days=3))
+    assert e.edge_pct(EX) == D("0.1") and (e.edge_loss[EX], e.edge_sold[EX]) == (0, 0)
+    # switched off (highest edge not above the fixed one): the same losses change nothing
+    off = engine(settings)
+    for _ in range(3):
+        sale(off, off.markets[KEY], 99200, T0, "timeout")
+    assert off.edge_pct(EX) == D("0.1") and off.evaluate(off.markets[KEY], book()).required_pct == D("0.5")
+    # half-life 0: never fades
+    on = adaptive(settings)
+    keep = engine(replace(on, mm=replace(on.mm, adaptive_edge_half_life_hours=D("0"))))
+    sale(keep, keep.markets[KEY], 96000, T0, "stop_loss")
+    keep._edge_fade(EX, T0 + timedelta(days=30))
+    assert keep.edge_loss[EX] == D("200000")
+
+
+async def test_a_raised_edge_holds_back_every_market_of_that_exchange_until_it_fades(settings):
+    e = engine(adaptive(settings))
+    for _ in range(3):
+        sale(e, e.markets[(EX, "GRAM")], 99200, T0, "timeout")     # edge on nobitex: 0.24%
+    w = ("wallex", COIN)
+    books = {KEY: book(), (EX, "ETH"): book(coin="ETH"), w: book(ex="wallex")}
+    trades = {KEY: history(T0), (EX, "ETH"): history(T0, coin="ETH"), w: history(T0, ex="wallex")}
+    ev = e.evaluate(e.markets[KEY], books[KEY])
+    assert ev.required_pct == D("0.4") + D("0.24") and not ev.eligible       # gap 0.597% < 0.64%
+    assert ev.reason == "gap too narrow for 2 maker fees + edge (edge here is 0.24% after recent forced exits)"
+    await e.on_tick(books, trades, T0)
+    assert e.markets[KEY].bid is None and e.markets[(EX, "ETH")].bid is None
+    assert e.markets[w].bid is not None                            # wallex is not touched by nobitex's losses
+    assert e.trade_requests(books, T0)[EX] == []                   # no trades calls for markets under the need
+    row = next(r for r in e.markets_view(books) if (r["exchange"], r["symbol"]) == KEY)
+    assert row["required_pct"] == D("0.64") and row["eligible"] is False
+    # a gap that is wide enough for the raised edge is still quoted
+    wide = {KEY: book(bid=99850, ask=100550, t=T0 + timedelta(seconds=10))}  # captured 0.697%, same mid
+    await e.on_tick(wide, {KEY: history(T0)}, T0 + timedelta(seconds=10))
+    assert e.markets[KEY].bid is not None
+    # four hours later the losses count a quarter: 30,000 / 50M = 0.06% -> back at the fixed 0.1%
+    t1 = T0 + timedelta(hours=4)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(t1)}, t1)
+    assert e.edge_pct(EX) == D("0.1") and e.markets[KEY].bid is not None
+
+
+def test_adaptive_edge_and_memory_add_up(settings):
+    s = adaptive(settings, learning_weight=D("0.5"), learning_half_life_hours=D("24"), learning_prior_trips=D("5"))
+    e = engine(s)
+    m = e.markets[KEY]
+    for _ in range(3):
+        sale(e, m, 99200, T0, "timeout")                           # edge 0.24%; memory 3 x -0.8 / 8 = -0.3%
+    ev = e.evaluate(m, book())
+    assert ev.learned_pct == D("-2.4") / 8
+    assert ev.required_pct == D("0.4") + D("0.24") + D("0.5") * D("0.3")     # fees + edge + memory = 0.79%
+    other = e.evaluate(e.markets[(EX, "ETH")], book(coin="ETH"))
+    assert other.required_pct == D("0.64") and other.learned_pct == 0        # the memory is the market's own
+
+
+async def test_adaptive_edge_is_rebuilt_from_the_stored_fills_and_cleared_by_a_reset(settings):
+    store = MemoryStore()
+    e = MarketMaker(adaptive(settings), store, settings.local_exchanges)
+    await start(e)
+    t1, t2 = T0 + timedelta(seconds=10), T0 + timedelta(seconds=20)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)                                  # bought
+    ev = await e.on_tick({KEY: book(bid=97500, ask=98000, t=t2)}, {KEY: hist}, t2)       # stop loss
+    assert ev[-1]["reason"] == "stop_loss" and e.edge_loss[EX] == -ev[-1]["realized_tmn"] > 0
+    assert e.edge_pct(EX) == D("0.3")
+    t3 = T0 + timedelta(minutes=30)
+    await e.on_tick({}, {}, t3)                                                         # time passes
+    again = MarketMaker(adaptive(settings), store, settings.local_exchanges)
+    await again.restore()
+    assert again.edge_at[EX] == t2 and again.edge_loss[EX] == -ev[-1]["realized_tmn"]
+    again._edge_fade(EX, t3)
+    assert abs(again.edge_loss[EX] - e.edge_loss[EX]) < D("1e-15") and again.edge_pct(EX) == e.edge_pct(EX)
+    await again.reset()
+    assert again.edge_loss == {} and again.edge_pct(EX) == D("0.1")
+
+
+async def test_after_a_restart_edge_and_memory_are_faded_before_the_first_trades_calls(settings):
+    s = adaptive(settings, learning_weight=D("0.5"))
+    store = MemoryStore()
+    e = MarketMaker(s, store, settings.local_exchanges)
+    await start(e)
+    t1, t2 = T0 + timedelta(seconds=10), T0 + timedelta(seconds=20)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    await e.on_tick({KEY: book(bid=97500, ask=98000, t=t2)}, {KEY: hist}, t2)            # stop loss
+    again = MarketMaker(s, store, settings.local_exchanges)
+    await again.restore()
+    assert again.edge_pct(EX) == D("0.3")                          # as it was at the last fill
+    # the server comes back two days later: the first thing the tick asks is which trades to fetch
+    t3 = T0 + timedelta(days=2)
+    assert again.trade_requests({KEY: book(t=t3)}, t3)[EX] == [COIN]
+    assert again.edge_pct(EX) == D("0.1") and again.markets[KEY].mem_at == t3

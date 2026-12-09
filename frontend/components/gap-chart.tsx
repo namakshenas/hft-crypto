@@ -51,8 +51,9 @@ function Squares({ ratio, color, count }: { ratio: number; color: string; count:
 
 /**
  * Each market on its own: the gap our quotes would capture (one step inside its best bid and ask)
- * divided by the gap it needs (2 maker fees + min edge). At 100% the fees are paid; a market is
- * quoted when it also trades often enough and is among its exchange's best.
+ * divided by the gap it needs (2 maker fees + the edge in effect on its exchange, more where its
+ * own round trips lost). At 100% that is paid; a market is quoted when it also passes the other
+ * rules (activity, buyers, depth) and is among its exchange's best.
  *
  * Wide screens: name | squares (fill the row) | % | status. Phones: name, % and status on one
  * line, the squares across the full width below.

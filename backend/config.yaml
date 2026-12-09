@@ -64,6 +64,11 @@ mm:
   # while buyers are less than this share of them (sellers dominate: the bid would fill and the
   # ask would not). 0 = off.
   min_buyer_share_pct: 40
+  # Depth check. No bid where the bid side is too thin: when selling one order straight back
+  # into the current bids (walking them, as the mark and the stop loss do) would bring an
+  # average price more than this % below our bid. Such a buy would start out as a loss and
+  # could be stopped out at once. Normal books drop 0.00-0.25% for one order. 0 = off.
+  max_exit_drop_pct: 0.5
   # Order-book imbalance over the top imbalance_levels levels per side:
   # (bid qty - ask qty) / (bid qty + ask qty), -1..+1. At <= -imbalance_pull (sellers heavy)
   # there is no bid. The ask is never pulled: coin held is the risk, so it is always for sale.

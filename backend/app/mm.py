@@ -15,12 +15,16 @@ Every tick (10 s), per market:
    `stop_loss_pct` of its cost -> sell everything at market (walking the bids, taker fee).
 3. Cancel every quote and quote again from the current book:
    - our bid = best bid + one price step, our ask = best ask - one price step;
-   - a market is eligible when that captured gap is >= 2 maker fees + `min_edge_pct`, its own
+   - a market is eligible when that captured gap is >= 2 maker fees + the edge (`min_edge_pct`,
+     more on an exchange after forced exits: the adaptive edge below), its own
      gap is <= `max_spread_pct`, it trades >= `min_trades_per_minute`, and buyers start at
      least `min_buyer_share_pct` of its own trades (our ask is filled by buyers: where sellers
      dominate, the bid fills and the ask doesn't);
    - per exchange the best `max_quoted_markets` (captured gap after fees x trades per minute)
      get a bid, up to `max_inventory_tmn` held (one order: no buying more of what is held);
+   - no bid on a thin bid side: when selling one order straight back into the current bids
+     would bring an average price more than `max_exit_drop_pct` below our bid (the stop loss
+     and the mark walk those same bids, so such a buy would start out as a loss);
    - no buy smaller than `min_buy_tmn`: no bid for less, and a bid fills from trades only when
      they add up to at least that much (a book that traded through it fills it in full);
    - any market holding coin gets an ask to sell it, never below break-even (cost + buy fees +
@@ -165,6 +169,7 @@ class Eval:
     captured_pct: Decimal | None = None
     required_pct: Decimal | None = None   # 2 maker fees + edge, + what a bad memory adds
     learned_pct: Decimal = ZERO           # the market's memory: average round-trip result, %
+    exit_drop_pct: Decimal | None = None  # selling one order into the bids now: % below our bid
     imbalance: Decimal | None = None
     score: Decimal | None = None
     eligible: bool = False
@@ -433,6 +438,8 @@ class MarketMaker:
             return e
         e.our_bid, e.our_ask = b, a
         e.captured_pct = (a - b) / q.mid * HUNDRED
+        # what selling one order straight back would bring, walking the bids as the mark does
+        e.exit_drop_pct = (b - fill_for_qty(q.bid_levels, mm.order_size_tmn / b, q.bid)) / b * HUNDRED
         if e.spread_pct > mm.max_spread_pct:
             e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
         elif e.captured_pct < base:
@@ -442,6 +449,9 @@ class MarketMaker:
         elif e.captured_pct < e.required_pct:
             e.reason = (f"memory: its round trips averaged {e.learned_pct:+.2f}%, "
                         f"so it needs a gap of {e.required_pct:.2f}%")
+        elif mm.max_exit_drop_pct > 0 and e.exit_drop_pct > mm.max_exit_drop_pct:
+            e.reason = (f"bid side too thin: selling one order into it now would drop "
+                        f"{e.exit_drop_pct:.2f}% (limit {mm.max_exit_drop_pct}%)")
         elif m.activity is None:
             e.reason = "trade activity not measured yet"
         elif m.activity < mm.min_trades_per_minute:
@@ -736,6 +746,7 @@ class MarketMaker:
                 "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
                 "buyer_share_pct": m.buyer_share,
                 "learned_pct": e.learned_pct, "learned_trips": m.mem_trips,
+                "exit_drop_pct": e.exit_drop_pct,
                 "eligible": e.eligible, "score": e.score,
                 "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
                 "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,

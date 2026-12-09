@@ -47,7 +47,9 @@ build cache afterwards, rotates container logs and caps the system journal at 20
 - `.env`: exchange and coin lists, DB, login. Change a list and restart. Nothing else is needed.
 - `backend/config.yaml`: fees, symbol mapping, request budgets per exchange, market-making thresholds (`mm:`).
   **Fees are placeholders: check your maker/taker fee on each exchange before trusting the numbers.**
-  A market needs a gap of at least 2 maker fees + `min_edge_pct` to be quoted.
+  A market needs a gap of at least 2 maker fees + the edge to be quoted: `min_edge_pct`, rising per
+  exchange up to `adaptive_edge_max_pct` after its own forced exits. Every value in effect is
+  listed, with what it does, on the app's Settings page.
 
 ## Layout
 

@@ -132,14 +132,14 @@ export default function MarketsPage() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Quoting now" value={quoting.length} sub={`of ${markets.length} markets`} />
-        <Stat label="Eligible" value={markets.filter((m) => m.eligible).length} sub="gap, activity and buyers pass" />
+        <Stat label="Eligible" value={markets.filter((m) => m.eligible).length} sub="every quoting rule passes" />
         <Stat label="Fees paid by the gap" value={markets.filter((m) => m.fresh && m.captured_pct !== null && Number(m.captured_pct) >= Number(m.required_pct)).length} sub="markets at ≥ 100%" />
         <Stat label="Fills" value={snapshot.portfolio.totals.fills} sub={`${snapshot.portfolio.totals.sells} sells`} />
       </div>
 
       <Section
         title="Gap versus fees"
-        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge{Number(mm.adaptive_edge_max_pct) > Number(mm.min_edge_pct) ? ", a higher edge on an exchange after its forced exits" : ""}{Number(mm.learning_weight) > 0 ? ", more where the market's own round trips lost" : ""}), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, and a book gap ≤ {pct(mm.max_spread_pct, 1, false)}.</>}
+        description={<>Captured gap ÷ gap needed (2 maker fees + {pct(mm.min_edge_pct, 2, false)} edge{Number(mm.adaptive_edge_max_pct) > Number(mm.min_edge_pct) ? ", a higher edge on an exchange after its forced exits" : ""}{Number(mm.learning_weight) > 0 ? ", more where the market's own round trips lost" : ""}), best markets first. Past the line the gap pays the fees; dark green = quoting now. A market also needs ≥ {num(mm.min_trades_per_minute, 1)} of its own trades per minute, buyers starting ≥ {pct(mm.min_buyer_share_pct, 0, false)} of them, a book gap ≤ {pct(mm.max_spread_pct, 1, false)}{Number(mm.max_exit_drop_pct) > 0 ? <>, and bids deep enough to sell one order back within {pct(mm.max_exit_drop_pct, 1, false)}</> : null}.</>}
       >
         <GapChart markets={markets} />
       </Section>

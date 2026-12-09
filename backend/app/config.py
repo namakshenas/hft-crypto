@@ -67,6 +67,7 @@ class MMConfig:
     depth_levels: int                   # book levels kept from each fetch
     reentry_cooldown_minutes: int = 10  # no new bid on a market this long after a forced exit
     min_buy_tmn: Decimal = Decimal("500000")  # smallest buy: no bid and no bid fill for less
+    max_exit_drop_pct: Decimal = Decimal("0.5")  # thin bid side: no bid when selling one order back drops more (0 = off)
     # adaptive edge: per exchange the edge rises with its own recent forced-exit losses (see mm.py)
     adaptive_edge_max_pct: Decimal = Decimal("0.3")         # highest edge (<= min_edge_pct = off)
     adaptive_edge_half_life_hours: Decimal = Decimal("2")   # losses and sales halve this often (0 = never)
@@ -206,6 +207,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         reentry_cooldown_minutes=int(m.get("reentry_cooldown_minutes", 10)),
         # never above the quote size: a bid of one order must still be able to fill
         min_buy_tmn=min(max(D(0), D(m.get("min_buy_tmn", 500_000))), D(m.get("order_size_tmn", 5_000_000))),
+        max_exit_drop_pct=max(D(0), D(m.get("max_exit_drop_pct", "0.5"))),
         adaptive_edge_max_pct=max(D(0), D(m.get("adaptive_edge_max_pct", "0.3"))),
         adaptive_edge_half_life_hours=max(D(0), D(m.get("adaptive_edge_half_life_hours", "2"))),
         adaptive_edge_prior_orders=max(D(0), D(m.get("adaptive_edge_prior_orders", "10"))),

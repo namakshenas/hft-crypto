@@ -181,7 +181,7 @@ async def meta():
         "paper": {"starting_capital_tmn": s.paper.starting_capital_tmn, "capital_split": s.paper.capital_split},
         "mm": {
             "order_size_tmn": s.mm.order_size_tmn, "max_inventory_tmn": s.mm.max_inventory_tmn,
-            "min_buy_tmn": s.mm.min_buy_tmn,
+            "min_buy_tmn": s.mm.min_buy_tmn, "max_exit_drop_pct": s.mm.max_exit_drop_pct,
             "min_edge_pct": s.mm.min_edge_pct, "max_spread_pct": s.mm.max_spread_pct,
             "min_trades_per_minute": s.mm.min_trades_per_minute,
             "min_buyer_share_pct": s.mm.min_buyer_share_pct,

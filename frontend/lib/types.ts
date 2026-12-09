@@ -22,6 +22,7 @@ export interface Meta {
     order_size_tmn: Dec;
     max_inventory_tmn: Dec;
     min_buy_tmn: Dec;                // smallest buy: no bid and no bid fill for less (0 = off)
+    max_exit_drop_pct: Dec;          // depth check: no bid when selling one order back drops more (0 = off)
     min_edge_pct: Dec;
     max_spread_pct: Dec;
     min_trades_per_minute: Dec;
@@ -70,13 +71,14 @@ export interface MarketRow {
   fresh: boolean;
   spread_pct: Dec | null;
   captured_pct: Dec | null;     // our ask - our bid, one step inside the best prices
-  required_pct: Dec | null;     // 2 maker fees + min edge, + what a bad memory adds
+  required_pct: Dec | null;     // 2 maker fees + the exchange's edge now, + what a bad memory adds
   imbalance: Dec | null;
   activity: Dec | null;         // its own trades per minute
   activity_at: string | null;
   buyer_share_pct: Dec | null;  // % of its own trades started by a buyer (null: too few to tell)
   learned_pct: Dec;             // memory: average result of its own round trips, % of the Toman bought
   learned_trips: Dec;           // round trips in that memory (older ones count less)
+  exit_drop_pct: Dec | null;    // selling one order into the bids now: % below our bid (depth check)
   eligible: boolean;
   score: Dec | null;
   our_bid: Dec | null;

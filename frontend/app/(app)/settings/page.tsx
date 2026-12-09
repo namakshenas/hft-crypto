@@ -74,6 +74,8 @@ function sections(m: Meta) {
       help: <>Fills need trades. A market is quoted only when it has at least this many of its own trades per minute, counted over {mm.activity_window_minutes} min (<span className="font-mono">mm.activity_window_minutes</span>) from the exchange&apos;s recent-trades list.</> },
     { label: "Minimum buyer share", key: "mm.min_buyer_share_pct", value: Number(mm.min_buyer_share_pct) > 0 ? pct(mm.min_buyer_share_pct, 0, false) : "off",
       help: "Our ask is filled by buyers. Each of a market's own recent trades is read as started by a buyer (its price is above the trade before it) or by a seller (below it). While buyers started less than this share, the market gets no bid: sellers dominate, so the bid would fill and the ask would not. Needs at least 4 trades with a known side." },
+    { label: "Depth check", key: "mm.max_exit_drop_pct", value: Number(mm.max_exit_drop_pct) > 0 ? pct(mm.max_exit_drop_pct, 2, false) : "off",
+      help: "No bid where the bid side is too thin: when selling one order straight back into the current bids (walking them, as the mark and the stop loss do) would bring an average price more than this below our bid. Such a buy would start out as a loss and could be stopped out at once. Normal books drop 0.00–0.25% for one order. Coin already held is still sold." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,
       help: "Default for each exchange (an exchange can set its own, see the table below). The eligible markets with the best (captured gap − fees + memory) × trades per minute get a bid. Each needs a recent-trades call every tick." },
     { label: "Imbalance pull", key: "mm.imbalance_pull", value: `−${num(mm.imbalance_pull, 2)}`,
@@ -82,7 +84,7 @@ function sections(m: Meta) {
 
   const fills: Row[] = [
     { label: "Bid filled", value: "trades ≤ bid",
-      help: "A resting bid is filled by the market's NEW trades (ones not seen before the bid was placed) at or below its price, up to the traded quantity; in full if the book shows an ask at or below it (the market traded through it)." },
+      help: "A resting bid is filled by the market's NEW trades (ones not seen before the bid was placed) at or below its price, up to the traded quantity, but only when that is worth at least the smallest buy (below); in full if the book shows an ask at or below it (the market traded through it)." },
     { label: "Ask filled", value: "trades ≥ ask",
       help: "Mirror of the bid: new trades at or above the ask price, or a book bid at or above it. An ask only sells coin we hold (spot, no short)." },
     { label: "Fill price and fee", value: "maker",

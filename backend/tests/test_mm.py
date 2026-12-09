@@ -738,3 +738,57 @@ async def test_after_a_restart_edge_and_memory_are_faded_before_the_first_trades
     t3 = T0 + timedelta(days=2)
     assert again.trade_requests({KEY: book(t=t3)}, t3)[EX] == [COIN]
     assert again.edge_pct(EX) == D("0.1") and again.markets[KEY].mem_at == t3
+
+
+# ---------------------------------------------------------------- depth check (thin bid side)
+
+def thin(t=T0, deep_at=98000, ex=EX, coin=COIN):
+    """Best bid 99,900 with only 1 coin behind it; the rest of the bids sit at `deep_at`."""
+    return q(ex, coin, 99900, 100500, ts=t, bids=[(99900, 1), (deep_at, 1000)], asks=[(100500, 1), (100501, 2)])
+
+
+async def test_no_bid_where_the_bid_side_is_too_thin(settings):
+    assert settings.mm.max_exit_drop_pct == D("0.5")               # the default
+    e = engine(settings)
+    m = e.markets[KEY]
+    # one order = 5M / 99,901 = 50.05 coin: 1 sells at 99,900, the other 49.05 at 98,000
+    qty = D("5000000") / D("99901")
+    walk = (D("99900") + (qty - 1) * D("98000")) / qty
+    ev = e.evaluate(m, thin())
+    assert ev.exit_drop_pct == (D("99901") - walk) / D("99901") * 100 and D("1.8") < ev.exit_drop_pct < D("1.9")
+    await e.on_tick({KEY: thin()}, {KEY: history(T0)}, T0)
+    assert m.bid is None and not e.evaluate(m, thin()).eligible
+    assert m.status == "bid side too thin: selling one order into it now would drop 1.86% (limit 0.5%)"
+    row = next(r for r in e.markets_view({KEY: thin()}) if (r["exchange"], r["symbol"]) == KEY)
+    assert row["exit_drop_pct"] == ev.exit_drop_pct and row["eligible"] is False
+    # bids close behind the best one (99,500 = 0.40% lower): deep enough, quoted
+    t1 = T0 + timedelta(seconds=10)
+    ok = thin(t1, deep_at=99500)
+    assert D("0.39") < e.evaluate(m, ok).exit_drop_pct < D("0.5")
+    await e.on_tick({KEY: ok}, {KEY: history(T0)}, t1)
+    assert m.bid is not None
+    # the usual test book has little quantity but its levels are one step apart: no drop to speak of
+    assert e.evaluate(m, book()).exit_drop_pct < D("0.01")
+    # switched off
+    off = engine(replace(settings, mm=replace(settings.mm, max_exit_drop_pct=D("0"))))
+    await off.on_tick({KEY: thin()}, {KEY: history(T0)}, T0)
+    assert off.markets[KEY].bid is not None
+
+
+async def test_a_thin_bid_side_never_stops_the_ask_and_frees_its_quoting_slot(settings):
+    e = engine(settings)                                           # nobitex: max_quoted_markets 2
+    m = await start(e)
+    t1, t2 = T0 + timedelta(seconds=10), T0 + timedelta(seconds=20)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)            # bought one order
+    assert m.inv_qty > 0
+    # the bid side thins out (still above the stop loss): no new bid, but the coin stays for sale
+    await e.on_tick({KEY: thin(t2, deep_at=99000)}, {KEY: hist}, t2)
+    assert m.bid is None and m.ask is not None and m.ask.price == D("100499")
+    # a thin market doesn't take a slot from the markets that can be quoted
+    e = engine(settings)
+    coins = ["BTC", "ETH", "GRAM"]
+    books = {(EX, "BTC"): book(), (EX, "ETH"): thin(coin="ETH"), (EX, "GRAM"): book(coin="GRAM")}
+    trades = {(EX, c): history(T0, n=n, coin=c) for c, n in zip(coins, (10, 20, 15))}
+    await e.on_tick(books, trades, T0)
+    assert {c for c in coins if e.markets[(EX, c)].bid} == {"BTC", "GRAM"}   # ETH trades most but is thin

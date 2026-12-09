@@ -12,7 +12,9 @@ Every tick (10 s), per market:
    maker fee at the quote's own price. Trades are matched by identity, not by timestamp, because
    exchange clocks differ from ours by seconds.
 2. Inventory risk: held longer than `inventory_hard_exit_minutes`, or an unrealized loss of
-   `stop_loss_pct` of its cost -> sell everything at market (walking the bids, taker fee).
+   `stop_loss_pct` of its cost seen on `stop_loss_confirm_ticks` ticks in a row -> sell
+   everything at market (walking the bids, taker fee). The confirmation keeps one swept book
+   (a large seller empties the bids, which refill seconds later) from selling at the low.
 3. Cancel every quote and quote again from the current book:
    - our bid = best bid + one price step, our ask = best ask - one price step;
    - a market is eligible when that captured gap is >= 2 maker fees + the edge (`min_edge_pct`,
@@ -120,6 +122,7 @@ class Market:
     trades_error: str | None = None
     cooldown_until: datetime | None = None   # no new bid before this (after a forced market exit)
     cooldown_reason: str | None = None
+    stop_ticks: int = 0               # ticks in a row (with a fresh book) the stop loss was reached
     # memory of its own finished round trips (see `MarketMaker.learned_pct`)
     trip_bought: Decimal = ZERO       # Toman bought in the round trip now open
     trip_realized: Decimal = ZERO     # realized PnL of its sells so far
@@ -568,16 +571,21 @@ class MarketMaker:
                     m.mark_value = m.mark_price * m.inv_qty * (1 - self.s.taker_fee(m.exchange))
 
             # 2. inventory risk: sell at market
-            if q is not None and m.inv_qty > 0:
+            if m.inv_qty <= 0:
+                m.stop_ticks = 0
+            elif q is not None:     # no decision on a stale book: the count neither grows nor resets
                 held = now - m.inv_since if m.inv_since else timedelta(0)
+                under = m.unrealized is not None and m.unrealized <= -(m.inv_cost * mm.stop_loss_pct / HUNDRED)
+                m.stop_ticks = m.stop_ticks + 1 if under else 0
                 reason = None
                 if held >= timedelta(minutes=mm.inventory_hard_exit_minutes):
                     reason = "timeout"
-                elif m.unrealized is not None and m.unrealized <= -(m.inv_cost * mm.stop_loss_pct / HUNDRED):
+                elif under and m.stop_ticks >= mm.stop_loss_confirm_ticks:
                     reason = "stop_loss"
                 if reason:
                     events.append(await self._fill(m, "sell", m.mark_price, m.inv_qty, "taker", reason, now))
                     m.mark_value = m.mark_price = None
+                    m.stop_ticks = 0
                     self._start_cooldown(m, reason, now)
 
         # 3. quote again. The quoting slots go to the best markets that can quote this tick (trades
@@ -635,6 +643,8 @@ class MarketMaker:
             notes.append(f"no bid until {m.cooldown_until:%H:%M:%S} UTC (cooldown after {m.cooldown_reason})")
         elif exiting:
             pass
+        elif m.stop_ticks > 0:      # at the stop loss, waiting for the next tick to confirm it
+            pass
         elif selected and e.eligible:
             room = mm.max_inventory_tmn - m.inv_cost
             spend = min(mm.order_size_tmn, room)
@@ -664,6 +674,9 @@ class MarketMaker:
                 notes.append("ask held at break-even")
             elif exiting:
                 notes.append(f"held over {mm.inventory_max_hold_minutes} min: no new bid")
+            if m.stop_ticks > 0:
+                notes.append(f"at the stop loss, tick {m.stop_ticks} of {mm.stop_loss_confirm_ticks}: "
+                             f"sold at market if it stays there")
             # always out, also with buyers heavy: waiting for a better price keeps the coin, and
             # coin that isn't sold is what the forced exits lose money on
             size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price

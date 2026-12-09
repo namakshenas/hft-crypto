@@ -102,6 +102,11 @@ function sections(m: Meta) {
       help: "Coin still held this long is sold at market: walking the bids, taker fee. Equal to the hold limit = straight to the market sale." },
     { label: "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
       help: "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%." },
+    { label: "Stop loss confirmation", key: "mm.stop_loss_confirm_ticks",
+      value: mm.stop_loss_confirm_ticks > 1 ? `${mm.stop_loss_confirm_ticks} ticks` : "off",
+      help: mm.stop_loss_confirm_ticks > 1
+        ? `The stop loss sells only when the loss is still there on ${mm.stop_loss_confirm_ticks} ticks in a row (${(mm.stop_loss_confirm_ticks - 1) * m.fetch_interval_seconds} s after it was first seen). A large seller can empty the bids for a moment: our bid fills first and the coin is then valued against what is left, 2–3% lower, until the bids refill; selling in that moment sells at the low. While it waits the market gets no new bid and its ask stays out. The cost: in a real fall the sale comes one tick later, at a lower price. The hard limit never waits.`
+        : "Off: the stop loss sells at market on the first tick the loss is seen. From 2 up, it sells only when the loss is still there on that many ticks in a row, so a book swept for a moment by a large seller is not sold at its low." },
     { label: "Re-entry cooldown", key: "mm.reentry_cooldown_minutes", value: mm.reentry_cooldown_minutes ? `${mm.reentry_cooldown_minutes} min` : "off",
       help: "After a forced exit (a sale below break-even after the hold limit, the hard limit or the stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
   ];

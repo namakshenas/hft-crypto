@@ -792,3 +792,104 @@ async def test_a_thin_bid_side_never_stops_the_ask_and_frees_its_quoting_slot(se
     trades = {(EX, c): history(T0, n=n, coin=c) for c, n in zip(coins, (10, 20, 15))}
     await e.on_tick(books, trades, T0)
     assert {c for c in coins if e.markets[(EX, c)].bid} == {"BTC", "GRAM"}   # ETH trades most but is thin
+
+
+# ---------------------------------------------------------------- stop loss confirmed on the next tick
+# Test settings sell at once (stop_loss_confirm_ticks 1); these tests use 2, the real default.
+
+def confirming(settings, ticks=2, **mm):
+    return replace(settings, mm=replace(settings.mm, stop_loss_confirm_ticks=ticks, max_inventory_tmn=D("5000000"), **mm))
+
+
+CRASH = dict(bid=97500, ask=98000)      # 2.4% under our buy at 99,901: past the 2% stop loss
+
+
+async def bought(e):
+    """One order bought at 99,901 on the usual book. Returns (market, trades list, time)."""
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    assert m.inv_cost == D("5000000")
+    return m, hist, t1
+
+
+async def test_stop_loss_waits_for_the_next_tick_and_sells_if_the_loss_is_still_there(settings):
+    e = engine(confirming(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3 = t1 + timedelta(seconds=10), t1 + timedelta(seconds=20)
+    assert await e.on_tick({KEY: book(t=t2, **CRASH)}, {KEY: hist}, t2) == []      # seen once: not sold yet
+    assert m.stop_ticks == 1 and m.inv_qty > 0 and m.unrealized <= -m.inv_cost * D("0.02")
+    assert m.bid is None and m.ask is not None                    # no new bid; the coin stays for sale
+    assert m.status == "selling inventory (ask held at break-even; at the stop loss, tick 1 of 2: sold at market if it stays there)"
+    ev = await e.on_tick({KEY: book(t=t3, **CRASH)}, {KEY: hist}, t3)             # still there: sold
+    assert [(x["side"], x["reason"], x["liquidity"]) for x in ev] == [("sell", "stop_loss", "taker")]
+    assert m.inv_qty == 0 and m.stop_ticks == 0 and "cooldown after stop_loss" in m.status
+
+
+async def test_a_swept_book_that_refills_by_the_next_tick_is_not_sold(settings):
+    e = engine(confirming(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3, t4 = (t1 + timedelta(seconds=s) for s in (10, 20, 30))
+    assert await e.on_tick({KEY: book(t=t2, **CRASH)}, {KEY: hist}, t2) == [] and m.stop_ticks == 1
+    assert await e.on_tick({KEY: book(t=t3)}, {KEY: hist}, t3) == []              # the bids are back
+    assert m.stop_ticks == 0 and m.inv_cost == D("5000000") and "stop loss" not in m.status
+    assert m.ask is not None and m.ask.price == D("100499")
+    # the count starts again: one more bad tick alone does not sell
+    assert await e.on_tick({KEY: book(t=t4, **CRASH)}, {KEY: hist}, t4) == [] and m.stop_ticks == 1
+    # and the ask still sells it in the ordinary way
+    t5 = t4 + timedelta(seconds=10)
+    ev = await e.on_tick({KEY: book(t=t5)}, {KEY: hist + [tr("b1", 100600, 100, t5)]}, t5)
+    assert [(x["side"], x["reason"]) for x in ev] == [("sell", "quote")] and ev[0]["realized_tmn"] > 0
+    assert m.stop_ticks == 0
+
+
+async def test_a_buy_and_its_stop_loss_no_longer_come_in_the_same_tick(settings):
+    # 3 orders per market here, as in the old same-tick case: the crash trades through the resting bid
+    e = engine(replace(settings, mm=replace(settings.mm, stop_loss_confirm_ticks=2)))
+    m = await start(e)
+    t1, t2, t3 = (T0 + timedelta(seconds=s) for s in (10, 20, 30))
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    ev = await e.on_tick({KEY: book(t=t2, **CRASH)}, {KEY: hist}, t2)
+    assert [(x["side"], x["reason"]) for x in ev] == [("buy", "quote")]           # bought again, not sold
+    assert m.stop_ticks == 1 and m.inv_cost == D("10000000")
+    assert m.bid is None                                           # and no third order while it waits
+    ev = await e.on_tick({KEY: book(t=t3)}, {KEY: hist}, t3)                      # the book is back
+    assert ev == [] and m.stop_ticks == 0 and m.inv_cost == D("10000000")
+
+
+async def test_a_stale_book_neither_confirms_nor_clears_a_pending_stop_loss(settings):
+    e = engine(confirming(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3, t4 = (t1 + timedelta(seconds=s) for s in (10, 20, 30))
+    await e.on_tick({KEY: book(t=t2, **CRASH)}, {KEY: hist}, t2)
+    assert await e.on_tick({}, {KEY: hist}, t3) == [] and m.stop_ticks == 1 and m.stale    # no fresh book
+    ev = await e.on_tick({KEY: book(t=t4, **CRASH)}, {KEY: hist}, t4)
+    assert [x["reason"] for x in ev] == ["stop_loss"]
+
+
+async def test_the_hard_limit_never_waits_and_three_ticks_can_be_asked_for(settings):
+    e = engine(confirming(settings, ticks=3))
+    m, hist, t1 = await bought(e)
+    for i, n in ((1, 1), (2, 2)):
+        t = t1 + timedelta(seconds=10 * i)
+        assert await e.on_tick({KEY: book(t=t, **CRASH)}, {KEY: hist}, t) == [] and m.stop_ticks == n
+    t = t1 + timedelta(seconds=30)
+    assert [x["reason"] for x in await e.on_tick({KEY: book(t=t, **CRASH)}, {KEY: hist}, t)] == ["stop_loss"]
+    # the hard limit (60 min) sells at market on the first tick past it, whatever the count is
+    e = engine(confirming(settings))
+    m, hist, t1 = await bought(e)
+    t = T0 + timedelta(minutes=60, seconds=10)
+    ev = await e.on_tick({KEY: book(t=t)}, {KEY: history(t) + hist[-1:]}, t)
+    assert [(x["reason"], x["liquidity"]) for x in ev] == [("timeout", "taker")]
+
+
+def test_stop_loss_confirmation_is_at_least_one_tick(tmp_path):
+    from app.config import load_settings
+    from .conftest import TEST_CONFIG
+    p = tmp_path / "config.yaml"
+    p.write_text(TEST_CONFIG.replace("stop_loss_confirm_ticks: 1", "stop_loss_confirm_ticks: 0"))
+    assert load_settings(p).mm.stop_loss_confirm_ticks == 1
+    p.write_text(TEST_CONFIG.replace("      stop_loss_confirm_ticks: 1\n", "").replace("  stop_loss_confirm_ticks: 1\n", ""))
+    assert load_settings(p).mm.stop_loss_confirm_ticks == 2       # the default when the key is missing

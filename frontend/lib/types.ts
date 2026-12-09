@@ -34,6 +34,7 @@ export interface Meta {
     inventory_max_hold_minutes: number;
     inventory_hard_exit_minutes: number;
     stop_loss_pct: Dec;
+    stop_loss_confirm_ticks: number; // the stop loss sells once the loss was seen on this many ticks in a row (1 = at once)
     reentry_cooldown_minutes: number;
     depth_levels: number;
     adaptive_edge_max_pct: Dec;         // highest edge an exchange can rise to (<= min_edge_pct = off)

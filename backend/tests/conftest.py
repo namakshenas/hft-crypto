@@ -43,6 +43,7 @@ TEST_CONFIG = textwrap.dedent("""
       inventory_max_hold_minutes: 30
       inventory_hard_exit_minutes: 60
       stop_loss_pct: 2
+      stop_loss_confirm_ticks: 1
       depth_levels: 20
       learning_weight: 0
       adaptive_edge_max_pct: 0

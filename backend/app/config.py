@@ -64,6 +64,7 @@ class MMConfig:
     inventory_max_hold_minutes: int     # then the ask may go below break-even (a maker exit)
     inventory_hard_exit_minutes: int    # then sell at market (taker)
     stop_loss_pct: Decimal              # unrealized loss, % of inventory cost: sell at market
+    stop_loss_confirm_ticks: int        # ... once seen on this many ticks in a row (1 = at once)
     depth_levels: int                   # book levels kept from each fetch
     reentry_cooldown_minutes: int = 10  # no new bid on a market this long after a forced exit
     min_buy_tmn: Decimal = Decimal("500000")  # smallest buy: no bid and no bid fill for less
@@ -203,6 +204,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         # never before the maker phase starts: equal values = sell at market straight away
         inventory_hard_exit_minutes=max(hold_minutes, int(m.get("inventory_hard_exit_minutes", 60))),
         stop_loss_pct=D(m.get("stop_loss_pct", "2")),
+        stop_loss_confirm_ticks=max(1, int(m.get("stop_loss_confirm_ticks", 2))),
         depth_levels=int(m.get("depth_levels", 20)),
         reentry_cooldown_minutes=int(m.get("reentry_cooldown_minutes", 10)),
         # never above the quote size: a bid of one order must still be able to fill

@@ -12,9 +12,11 @@ Every tick (10 s), per market:
    maker fee at the quote's own price. Trades are matched by identity, not by timestamp, because
    exchange clocks differ from ours by seconds.
 2. Inventory risk: held longer than `inventory_hard_exit_minutes`, or an unrealized loss of
-   `stop_loss_pct` of its cost seen on `stop_loss_confirm_ticks` ticks in a row -> sell
-   everything at market (walking the bids, taker fee). The confirmation keeps one swept book
-   (a large seller empties the bids, which refill seconds later) from selling at the low.
+   `hard_stop_loss_pct` of its cost (the hard stop) seen on `stop_loss_confirm_ticks` ticks in
+   a row -> sell everything at market (walking the bids, taker fee). A loss of `stop_loss_pct`
+   (the soft stop, confirmed the same way) sells nothing at market: while it lasts the ask may
+   rest below break-even (step 3), because a market sale there sold near the low: under the
+   last traded price, into bids that had emptied for a moment.
 3. Cancel every quote and quote again from the current book:
    - our bid = best bid + one price step, our ask = best ask - one price step;
    - a market is eligible when that captured gap is >= 2 maker fees + the edge (`min_edge_pct`,
@@ -32,7 +34,8 @@ Every tick (10 s), per market:
    - any market holding coin gets an ask to sell it, never below break-even (cost + buy fees +
      the sell's maker fee). Held longer than `inventory_max_hold_minutes`: no new bid, and the
      ask follows the best ask even below break-even (a maker exit, reason `timeout`: it saves
-     crossing the gap and the taker fee);
+     crossing the gap and the taker fee). The same while its loss is at the soft stop (reason
+     `stop_loss`);
    - the book's imbalance pulls the bid: sellers heavy (<= -imbalance_pull) -> no bid. The ask
      is never pulled: coin held is the risk, and every sale at or above break-even ends it;
    - a quote is only placed on a market whose trades were fetched this tick, so the next tick
@@ -122,7 +125,8 @@ class Market:
     trades_error: str | None = None
     cooldown_until: datetime | None = None   # no new bid before this (after a forced market exit)
     cooldown_reason: str | None = None
-    stop_ticks: int = 0               # ticks in a row (with a fresh book) the stop loss was reached
+    stop_ticks: int = 0               # ticks in a row (with a fresh book) at or under the soft stop
+    hard_ticks: int = 0               # ... at or under the hard stop
     # memory of its own finished round trips (see `MarketMaker.learned_pct`)
     trip_bought: Decimal = ZERO       # Toman bought in the round trip now open
     trip_realized: Decimal = ZERO     # realized PnL of its sells so far
@@ -571,21 +575,22 @@ class MarketMaker:
                     m.mark_value = m.mark_price * m.inv_qty * (1 - self.s.taker_fee(m.exchange))
 
             # 2. inventory risk: sell at market
+            # (the soft stop sells nothing here: it lets the ask go below break-even, in _quote)
             if m.inv_qty <= 0:
-                m.stop_ticks = 0
-            elif q is not None:     # no decision on a stale book: the count neither grows nor resets
+                m.stop_ticks = m.hard_ticks = 0
+            elif q is not None:     # no decision on a stale book: the counts neither grow nor reset
                 held = now - m.inv_since if m.inv_since else timedelta(0)
-                under = m.unrealized is not None and m.unrealized <= -(m.inv_cost * mm.stop_loss_pct / HUNDRED)
-                m.stop_ticks = m.stop_ticks + 1 if under else 0
+                m.stop_ticks = m.stop_ticks + 1 if self._loss_reached(m, mm.stop_loss_pct) else 0
+                m.hard_ticks = m.hard_ticks + 1 if self._loss_reached(m, mm.hard_stop_loss_pct) else 0
                 reason = None
                 if held >= timedelta(minutes=mm.inventory_hard_exit_minutes):
                     reason = "timeout"
-                elif under and m.stop_ticks >= mm.stop_loss_confirm_ticks:
+                elif m.hard_ticks >= mm.stop_loss_confirm_ticks:
                     reason = "stop_loss"
                 if reason:
                     events.append(await self._fill(m, "sell", m.mark_price, m.inv_qty, "taker", reason, now))
                     m.mark_value = m.mark_price = None
-                    m.stop_ticks = 0
+                    m.stop_ticks = m.hard_ticks = 0
                     self._start_cooldown(m, reason, now)
 
         # 3. quote again. The quoting slots go to the best markets that can quote this tick (trades
@@ -600,6 +605,11 @@ class MarketMaker:
 
         await self._snapshot(now)
         return events
+
+    @staticmethod
+    def _loss_reached(m: Market, pct: Decimal) -> bool:
+        """Selling everything held at market now would lose at least `pct` % of its cost."""
+        return m.unrealized is not None and m.unrealized <= -(m.inv_cost * pct / HUNDRED)
 
     def _start_cooldown(self, m: Market, reason: str, ts: datetime) -> None:
         minutes = self.s.mm.reentry_cooldown_minutes
@@ -643,7 +653,7 @@ class MarketMaker:
             notes.append(f"no bid until {m.cooldown_until:%H:%M:%S} UTC (cooldown after {m.cooldown_reason})")
         elif exiting:
             pass
-        elif m.stop_ticks > 0:      # at the stop loss, waiting for the next tick to confirm it
+        elif m.stop_ticks > 0:      # at the soft stop (confirmed or not yet): buy no more
             pass
         elif selected and e.eligible:
             room = mm.max_inventory_tmn - m.inv_cost
@@ -659,14 +669,19 @@ class MarketMaker:
                 m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
                 reserved = cost
         # ask: sell what we hold, one step inside the best ask (join it when there's no room), but
-        # never below break-even: a resting quote doesn't lock in a loss. Past the hold limit it
-        # may: selling as a maker near the best ask loses far less than crossing the gap at the
-        # taker fee, which is left to the hard limit and the stop loss.
+        # never below break-even: a resting quote doesn't lock in a loss. Past the hold limit, or
+        # while the loss is at the soft stop, it may: selling as a maker near the best ask loses
+        # far less than crossing the gap at the taker fee, which is left to the hard limit and
+        # the hard stop.
         if m.inv_qty > 0:
             price = e.our_ask if e.our_ask is not None and e.our_ask > q.bid else q.ask
             floor = self.break_even(m, price_step(q))
             reason = "quote"
-            if price < floor and exiting:
+            soft = m.stop_ticks >= mm.stop_loss_confirm_ticks      # confirmed, and not sold at market
+            if price < floor and soft:
+                reason = "stop_loss"
+                notes.append(f"soft stop: ask below break-even (sold at market at a {mm.hard_stop_loss_pct}% loss)")
+            elif price < floor and exiting:
                 reason = "timeout"
                 notes.append(f"held over {mm.inventory_max_hold_minutes} min: ask below break-even")
             elif price < floor:
@@ -674,9 +689,12 @@ class MarketMaker:
                 notes.append("ask held at break-even")
             elif exiting:
                 notes.append(f"held over {mm.inventory_max_hold_minutes} min: no new bid")
-            if m.stop_ticks > 0:
-                notes.append(f"at the stop loss, tick {m.stop_ticks} of {mm.stop_loss_confirm_ticks}: "
-                             f"sold at market if it stays there")
+            if 0 < m.stop_ticks < mm.stop_loss_confirm_ticks:
+                notes.append(f"at the {'soft stop' if mm.hard_stop_loss_pct > mm.stop_loss_pct else 'stop loss'}, "
+                             f"tick {m.stop_ticks} of {mm.stop_loss_confirm_ticks}"
+                             + ("" if mm.hard_stop_loss_pct > mm.stop_loss_pct else ": sold at market if it stays there"))
+            elif soft and reason == "quote":
+                notes.append("at the soft stop")
             # always out, also with buyers heavy: waiting for a better price keeps the coin, and
             # coin that isn't sold is what the forced exits lose money on
             size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price

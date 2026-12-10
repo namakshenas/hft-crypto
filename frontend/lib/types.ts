@@ -33,8 +33,9 @@ export interface Meta {
     max_quoted_markets: number;
     inventory_max_hold_minutes: number;
     inventory_hard_exit_minutes: number;
-    stop_loss_pct: Dec;
-    stop_loss_confirm_ticks: number; // the stop loss sells once the loss was seen on this many ticks in a row (1 = at once)
+    stop_loss_pct: Dec;              // soft stop: at this loss the ask may go below break-even (no market sale)
+    hard_stop_loss_pct: Dec;         // hard stop: sold at market (equal to the soft stop = no soft phase)
+    stop_loss_confirm_ticks: number; // both stops act once the loss was seen on this many ticks in a row (1 = at once)
     reentry_cooldown_minutes: number;
     depth_levels: number;
     adaptive_edge_max_pct: Dec;         // highest edge an exchange can rise to (<= min_edge_pct = off)

@@ -94,7 +94,7 @@ function TripHead({ first }: { first: string }) {
         <TableHead>{first}</TableHead>
         <TableHead className="text-right">Round trips</TableHead>
         <TableHead className="text-right" title="Round trips that ended with a gain">Won</TableHead>
-        <TableHead className="text-right" title="Round trips ended by the hold limit, the hard limit or the stop loss">Forced</TableHead>
+        <TableHead className="text-right" title="Round trips ended by the hold limit, the hard limit, the soft stop or the hard stop">Forced</TableHead>
         <TableHead className="text-right" title="Realized PnL after all fees, Toman">Result</TableHead>
         <TableHead className="text-right" title="Result ÷ round trips">Average</TableHead>
         <TableHead className="text-right" title="Median time from the first buy until all is sold">Time</TableHead>

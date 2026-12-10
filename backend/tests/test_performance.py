@@ -139,3 +139,13 @@ def test_equity_is_bucketed_to_the_last_point():
     pts = [(T0 + timedelta(seconds=10 * i), D(100 + i)) for i in range(61)]      # 10 minutes of ticks
     out = bucket_equity(pts, 5)
     assert [e for _, e in out] == [D(129), D(159), D(160)]
+
+
+def test_a_soft_stop_sale_is_its_own_ending_and_a_forced_exit():
+    fills = [fill(0, "buy", 5_000_000, after=1),
+             fill(5, "sell", 4_950_000, realized=-60_000, reason="stop_loss", liquidity="maker"),
+             fill(10, "buy", 5_000_000, after=1),
+             fill(12, "sell", 4_900_000, realized=-120_000, reason="stop_loss", liquidity="taker")]
+    trips, _ = round_trips(fills)
+    assert [t["ending"] for t in trips] == ["soft stop: sold by our ask below break-even", "stop loss: sold at market"]
+    assert all(t["forced"] for t in trips)

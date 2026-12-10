@@ -893,3 +893,96 @@ def test_stop_loss_confirmation_is_at_least_one_tick(tmp_path):
     assert load_settings(p).mm.stop_loss_confirm_ticks == 1
     p.write_text(TEST_CONFIG.replace("      stop_loss_confirm_ticks: 1\n", "").replace("  stop_loss_confirm_ticks: 1\n", ""))
     assert load_settings(p).mm.stop_loss_confirm_ticks == 2       # the default when the key is missing
+
+
+# ---------------------------------------------------------------- soft stop and hard stop
+# Test settings have no soft phase (hard stop = stop loss = 2%); these tests use the real 2% / 4%.
+
+def soft(settings, **mm):
+    return confirming(settings, hard_stop_loss_pct=D("4"), **mm)
+
+
+async def test_soft_stop_sells_by_our_ask_below_break_even_and_not_at_market(settings):
+    e = engine(soft(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3, t4 = (t1 + timedelta(seconds=s) for s in (10, 20, 30))
+    floor = e.break_even(m, D("1"))
+    assert await e.on_tick({KEY: book(t=t2, **CRASH)}, {KEY: hist}, t2) == []      # seen once
+    assert m.stop_ticks == 1 and m.bid is None and m.ask.price == floor and m.ask.reason == "quote"
+    assert m.status == "selling inventory (ask held at break-even; at the soft stop, tick 1 of 2)"
+    assert await e.on_tick({KEY: book(t=t3, **CRASH)}, {KEY: hist}, t3) == []      # confirmed: still no market sale
+    assert m.inv_cost == D("5000000") and m.bid is None
+    assert m.ask.price == D("97999") < floor and m.ask.reason == "stop_loss"       # best ask - step
+    assert m.status == "selling inventory (soft stop: ask below break-even (sold at market at a 4% loss))"
+    at_market = m.unrealized                                                       # what the old stop would have lost
+    ev = await e.on_tick({KEY: book(t=t4, **CRASH)}, {KEY: hist + [tr("b1", 98000, 100, t4)]}, t4)
+    assert [(x["side"], x["reason"], x["liquidity"]) for x in ev] == [("sell", "stop_loss", "maker")]
+    assert at_market < ev[0]["realized_tmn"] < 0                                   # a loss, but a smaller one
+    assert m.inv_qty == 0 and m.stop_ticks == 0 and "cooldown after stop_loss" in m.status
+
+
+async def test_soft_stop_ends_when_the_loss_shrinks_and_the_ask_returns_to_break_even(settings):
+    e = engine(soft(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3, t4, t5 = (t1 + timedelta(seconds=s) for s in (10, 20, 30, 40))
+    for t in (t2, t3):
+        await e.on_tick({KEY: book(t=t, bid=97500, ask=99000)}, {KEY: hist}, t)
+    assert m.ask.reason == "stop_loss" and m.ask.price == D("98999")
+    # half way back: the loss is under 2% again, but the best ask is still under break-even
+    # (bids that rose past our resting ask would have bought it: that is an ordinary fill)
+    assert await e.on_tick({KEY: book(t=t4, bid=98900, ask=99500)}, {KEY: hist}, t4) == []
+    assert m.stop_ticks == 0 and m.ask.price == e.break_even(m, D("1")) and m.ask.reason == "quote"
+    assert m.status == "selling inventory (inventory full; ask held at break-even)"
+    # at the soft stop with the asks untouched (the bids emptied, the price did not fall): an ordinary ask
+    hollow = q(EX, COIN, 97500, 100500, ts=t5, bids=[(97500, 1000)], asks=[(100500, 1), (100501, 2)])
+    await e.on_tick({KEY: hollow}, {KEY: hist}, t5)
+    t6 = t5 + timedelta(seconds=10)
+    hollow = q(EX, COIN, 97500, 100500, ts=t6, bids=[(97500, 1000)], asks=[(100500, 1), (100501, 2)])
+    assert await e.on_tick({KEY: hollow}, {KEY: hist}, t6) == []
+    assert m.stop_ticks == 2 and m.ask.price == D("100499") and m.ask.reason == "quote" and m.bid is None
+    assert m.status == "selling inventory (at the soft stop)"
+
+
+async def test_hard_stop_sells_at_market_once_confirmed(settings):
+    e = engine(soft(settings))
+    m, hist, t1 = await bought(e)
+    t2, t3 = t1 + timedelta(seconds=10), t1 + timedelta(seconds=20)
+    deep = dict(bid=95500, ask=96000)                             # 4.4% under our buy
+    assert await e.on_tick({KEY: book(t=t2, **deep)}, {KEY: hist}, t2) == []
+    assert m.hard_ticks == 1 and m.stop_ticks == 1 and m.unrealized <= -m.inv_cost * D("0.04")
+    ev = await e.on_tick({KEY: book(t=t3, **deep)}, {KEY: hist}, t3)
+    assert [(x["side"], x["reason"], x["liquidity"]) for x in ev] == [("sell", "stop_loss", "taker")]
+    assert m.inv_qty == 0 and m.hard_ticks == 0 and m.stop_ticks == 0
+    # one deep tick followed by a soft one: the hard count starts again, the soft one goes on
+    e = engine(soft(settings))
+    m, hist, t1 = await bought(e)
+    await e.on_tick({KEY: book(t=t2, **deep)}, {KEY: hist}, t2)
+    assert await e.on_tick({KEY: book(t=t3, **CRASH)}, {KEY: hist}, t3) == []
+    assert m.hard_ticks == 0 and m.stop_ticks == 2 and m.ask.reason == "stop_loss"
+
+
+async def test_soft_stop_sale_starts_the_cooldown_and_counts_as_a_forced_exit_after_a_restart(settings):
+    s = soft(settings, adaptive_edge_max_pct=D("0.3"))
+    store = MemoryStore()
+    e = MarketMaker(s, store, [EX])
+    await e.restore()
+    m, hist, t1 = await bought(e)
+    t2, t3, t4 = (t1 + timedelta(seconds=x) for x in (10, 20, 30))
+    for t in (t2, t3):
+        await e.on_tick({KEY: book(t=t, **CRASH)}, {KEY: hist}, t)
+    await e.on_tick({KEY: book(t=t4, **CRASH)}, {KEY: hist + [tr("b1", 98000, 100, t4)]}, t4)
+    again = MarketMaker(s, store, [EX])
+    await again.restore()
+    b = again.markets[KEY]
+    assert b.inv_qty == 0 and b.cooldown_reason == "stop_loss" and b.cooldown_until == m.cooldown_until
+    assert again.edge_loss[EX] == e.edge_loss[EX] > 0 and again.realized == e.realized < 0
+
+
+def test_hard_stop_is_never_under_the_soft_stop(tmp_path):
+    from app.config import load_settings
+    from .conftest import TEST_CONFIG
+    p = tmp_path / "config.yaml"
+    p.write_text(TEST_CONFIG.replace("hard_stop_loss_pct: 2", "hard_stop_loss_pct: 1"))
+    assert load_settings(p).mm.hard_stop_loss_pct == D("2")       # clamped: equal = no soft phase
+    p.write_text(TEST_CONFIG.replace("      hard_stop_loss_pct: 2\n", "").replace("  hard_stop_loss_pct: 2\n", ""))
+    assert load_settings(p).mm.hard_stop_loss_pct == D("4")       # the default when the key is missing

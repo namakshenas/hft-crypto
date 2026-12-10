@@ -63,6 +63,7 @@ def test_login_flow(client):
     assert mm["min_buy_tmn"] == "500000" and mm["learning_weight"] == "0.25"
     assert mm["max_exit_drop_pct"] == "0.5" and mm["adaptive_edge_max_pct"] == "0.3"
     assert mm["stop_loss_confirm_ticks"] == 2
+    assert mm["stop_loss_pct"] == "2" and mm["hard_stop_loss_pct"] == "4"
     assert exs["bitpin"]["max_quoted_markets"] == 2 and exs["bitpin"]["own_max_quoted"] is True
     assert {r["exchange"] for r in meta["fee_report"]} == set(meta["local_exchanges"])
     for k in ("international_exchanges", "quote_stablecoin", "strategy"):

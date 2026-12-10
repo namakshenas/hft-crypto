@@ -79,16 +79,26 @@ mm:
   max_quoted_markets: 3
   # Inventory risk. Coin held longer than inventory_max_hold_minutes is sold out as a maker: its
   # ask follows the best ask even below break-even (no new bid meanwhile). Still held after
-  # inventory_hard_exit_minutes, or once the unrealized loss reaches stop_loss_pct of its cost:
-  # sell everything at market (taker fee). Equal minutes = straight to the market sell.
+  # inventory_hard_exit_minutes: sell everything at market (taker fee). Equal minutes =
+  # straight to the market sell.
   inventory_max_hold_minutes: 30
   inventory_hard_exit_minutes: 60
+  # Soft stop and hard stop, both an unrealized loss in % of the coin's cost (what selling it
+  # all at market now would lose, fees counted).
+  # - stop_loss_pct, the soft stop: nothing is sold at market. While the loss is that large the
+  #   market gets no new bid and its ask follows the best ask even below break-even (a maker
+  #   sale, reason stop_loss). When the loss shrinks again the ask goes back to break-even.
+  # - hard_stop_loss_pct, the hard stop: sell everything at market (taker fee). Never less
+  #   than the soft stop; equal = no soft phase (a market sale at stop_loss_pct, as before).
+  # Why two: of the 20 market sales at the 2% stop on 8-10 Dec, the sale was 1.65% under our
+  # buy price while the last trade was 1.11% under it, and the price was back above our sale
+  # price an hour later in 18 of them (it reached break-even within the hold time in 11).
   stop_loss_pct: 2.0
-  # The stop loss sells only when the loss is still there on this many ticks in a row (2 = it
-  # is confirmed on the next tick, 10 s later; 1 = at once). A large seller can empty the bids
-  # for a moment: our bid fills first and the coin is then valued against what is left, 2-3%
-  # lower, until the bids refill. Without the confirmation that moment sells at the low. While
-  # it waits the market gets no new bid and its ask stays out.
+  hard_stop_loss_pct: 4.0
+  # Both stops act only when the loss is still there on this many ticks in a row (2 = it is
+  # confirmed on the next tick, 10 s later; 1 = at once). A large seller can empty the bids for
+  # a moment: our bid fills first and the coin is then valued against what is left, 2-3% lower,
+  # until the bids refill.
   stop_loss_confirm_ticks: 2
   # After a forced exit (a sale below break-even after the hold limit, a market sell at the hard
   # limit, or a stop loss) that market gets no new bid for this long, so a

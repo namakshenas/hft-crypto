@@ -202,8 +202,9 @@ export default function PortfolioPage() {
         title="Paper portfolio"
         info={<>
           Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
-          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; it is sold at
-          market after {mm.inventory_hard_exit_minutes} min or at a {num(mm.stop_loss_pct, 1)}% loss{mm.stop_loss_confirm_ticks > 1 ? <> (once it is seen on {mm.stop_loss_confirm_ticks} ticks in a row)</> : null}
+          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; so is coin
+          at a {num(mm.stop_loss_pct, 1)}% loss{Number(mm.hard_stop_loss_pct) > Number(mm.stop_loss_pct) ? " (the soft stop)" : ""}. It is sold at
+          market after {mm.inventory_hard_exit_minutes} min or at a {num(mm.hard_stop_loss_pct, 1)}% loss{mm.stop_loss_confirm_ticks > 1 ? <> (a loss counts once it is seen on {mm.stop_loss_confirm_ticks} ticks in a row)</> : null}
           {mm.reentry_cooldown_minutes ? <>. After a forced exit that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
         </>}
       >
@@ -258,7 +259,7 @@ export default function PortfolioPage() {
 
       <Section
         title="Fills"
-        description="Every paper fill, newest first (last 100 here; the Excel export has all of them). Maker = one of our resting quotes (timeout · maker = an ask below break-even after the hold limit); taker = a market sell (hard limit or stop loss)."
+        description="Every paper fill, newest first (last 100 here; the Excel export has all of them). Maker = one of our resting quotes (timeout · maker = an ask below break-even after the hold limit; stop loss · maker = an ask below break-even at the soft stop); taker = a market sell (hard limit or hard stop)."
         action={<ExportFillsButton />}
       >
         <FillsTable rows={fills} />

@@ -63,7 +63,8 @@ class MMConfig:
     max_quoted_markets: int             # per exchange (an exchange can set its own)
     inventory_max_hold_minutes: int     # then the ask may go below break-even (a maker exit)
     inventory_hard_exit_minutes: int    # then sell at market (taker)
-    stop_loss_pct: Decimal              # unrealized loss, % of inventory cost: sell at market
+    stop_loss_pct: Decimal              # soft stop: unrealized loss, % of cost, where the ask may go below break-even
+    hard_stop_loss_pct: Decimal         # hard stop: sell at market (never less than the soft stop; equal = no soft phase)
     stop_loss_confirm_ticks: int        # ... once seen on this many ticks in a row (1 = at once)
     depth_levels: int                   # book levels kept from each fetch
     reentry_cooldown_minutes: int = 10  # no new bid on a market this long after a forced exit
@@ -189,6 +190,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     m = cfg.get("mm") or {}
     hold_minutes = int(m.get("inventory_max_hold_minutes", 30))
+    soft_stop = D(m.get("stop_loss_pct", "2"))
     mm = MMConfig(
         order_size_tmn=D(m.get("order_size_tmn", 5_000_000)),
         max_inventory_tmn=D(m.get("max_inventory_tmn", 5_000_000)),
@@ -203,7 +205,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         inventory_max_hold_minutes=hold_minutes,
         # never before the maker phase starts: equal values = sell at market straight away
         inventory_hard_exit_minutes=max(hold_minutes, int(m.get("inventory_hard_exit_minutes", 60))),
-        stop_loss_pct=D(m.get("stop_loss_pct", "2")),
+        stop_loss_pct=soft_stop,
+        hard_stop_loss_pct=max(soft_stop, D(m.get("hard_stop_loss_pct", "4"))),
         stop_loss_confirm_ticks=max(1, int(m.get("stop_loss_confirm_ticks", 2))),
         depth_levels=int(m.get("depth_levels", 20)),
         reentry_cooldown_minutes=int(m.get("reentry_cooldown_minutes", 10)),

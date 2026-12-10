@@ -93,6 +93,7 @@ function sections(m: Meta) {
       help: "Every quote is cancelled and placed again each tick from the current book. A quote is only placed on a market whose trades were fetched that tick." },
   ];
 
+  const softPhase = Number(mm.hard_stop_loss_pct) > Number(mm.stop_loss_pct);
   const risk: Row[] = [
     { label: "Coin per market", key: "mm.max_inventory_tmn", value: toman(mm.max_inventory_tmn),
       help: "At most this much coin (at cost) per market. Once less than half an order fits under it, there is no new bid. Equal to the quote size: a market that holds its order is not bought again until it is sold." },
@@ -100,15 +101,21 @@ function sections(m: Meta) {
       help: "Coin held this long (since the market went from nothing to holding) is sold out: no new bid, and its ask follows the best ask even below break-even. Still a maker sale, so it saves crossing the gap and the taker fee." },
     { label: "Hard limit", key: "mm.inventory_hard_exit_minutes", value: `${mm.inventory_hard_exit_minutes} min`,
       help: "Coin still held this long is sold at market: walking the bids, taker fee. Equal to the hold limit = straight to the market sale." },
-    { label: "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
-      help: "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%." },
-    { label: "Stop loss confirmation", key: "mm.stop_loss_confirm_ticks",
+    { label: softPhase ? "Soft stop" : "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
+      help: softPhase
+        ? `When selling the coin held at market now would lose this share of its cost, nothing is sold at market. While the loss is that large the market gets no new bid and its ask follows the best ask even below break-even: a maker sale (shown as "stop loss · maker"), which saves crossing the gap and the taker fee. When the loss shrinks again the ask goes back to break-even. Fees count: the buy fee and a market sale's taker fee are about 0.45%, so ${num(mm.stop_loss_pct, 1)}% is reached after a price drop of about ${num(Number(mm.stop_loss_pct) - 0.45, 1)}%. Why not sell at market here: on 8–10 Dec such sales went through 1.65% under the buy price while the last trade was 1.11% under it, and an hour later the price was above the sale price in 18 of 20.`
+        : "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%. (No soft phase: the hard stop is set to the same value.)" },
+    { label: "Hard stop", key: "mm.hard_stop_loss_pct", value: softPhase ? pct(mm.hard_stop_loss_pct, 1, false) : "same",
+      help: softPhase
+        ? "At this loss the coin is sold at market: walking the bids, taker fee. It is the protection against a real crash, which the soft stop alone would ride down until the hard limit. Never less than the soft stop; equal = no soft phase (a market sale at the soft stop's level)."
+        : "Equal to the stop loss, so there is no soft phase: the coin is sold at market at that loss. Set it higher to sell by our ask first and at market only at this deeper loss." },
+    { label: "Stop confirmation", key: "mm.stop_loss_confirm_ticks",
       value: mm.stop_loss_confirm_ticks > 1 ? `${mm.stop_loss_confirm_ticks} ticks` : "off",
       help: mm.stop_loss_confirm_ticks > 1
-        ? `The stop loss sells only when the loss is still there on ${mm.stop_loss_confirm_ticks} ticks in a row (${(mm.stop_loss_confirm_ticks - 1) * m.fetch_interval_seconds} s after it was first seen). A large seller can empty the bids for a moment: our bid fills first and the coin is then valued against what is left, 2–3% lower, until the bids refill; selling in that moment sells at the low. While it waits the market gets no new bid and its ask stays out. The cost: in a real fall the sale comes one tick later, at a lower price. The hard limit never waits.`
-        : "Off: the stop loss sells at market on the first tick the loss is seen. From 2 up, it sells only when the loss is still there on that many ticks in a row, so a book swept for a moment by a large seller is not sold at its low." },
+        ? `Both stops act only when the loss is still there on ${mm.stop_loss_confirm_ticks} ticks in a row (${(mm.stop_loss_confirm_ticks - 1) * m.fetch_interval_seconds} s after it was first seen). A large seller can empty the bids for a moment: our bid fills first and the coin is then valued against what is left, 2–3% lower, until the bids refill. While it waits the market gets no new bid and its ask stays out. The hard limit never waits.`
+        : "Off: a stop acts on the first tick the loss is seen. From 2 up, only when the loss is still there on that many ticks in a row, so a book swept for a moment by a large seller doesn't count." },
     { label: "Re-entry cooldown", key: "mm.reentry_cooldown_minutes", value: mm.reentry_cooldown_minutes ? `${mm.reentry_cooldown_minutes} min` : "off",
-      help: "After a forced exit (a sale below break-even after the hold limit, the hard limit or the stop loss) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
+      help: "After a forced exit (a sale below break-even after the hold limit or at the soft stop, the hard limit or the hard stop) that market gets no new bid for this long, so a falling market is not bought straight back. Kept across restarts." },
   ];
 
   const on = Number(mm.learning_weight) > 0;

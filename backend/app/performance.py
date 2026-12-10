@@ -32,6 +32,7 @@ ENDINGS = {
     ("quote", "maker"): "ask filled",
     ("timeout", "maker"): "timeout: sold by our ask below break-even",
     ("timeout", "taker"): "timeout: sold at market",
+    ("stop_loss", "maker"): "soft stop: sold by our ask below break-even",
     ("stop_loss", "taker"): "stop loss: sold at market",
 }
 

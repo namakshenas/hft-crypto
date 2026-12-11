@@ -142,8 +142,6 @@ configure_hub_mirror() {
 
 # ---- disk: small servers (10 GB) fit, but keep the build headroom and cap system logs
 free_mb() { df -Pm / | awk 'NR==2 {print $4}'; }
-# Leftovers from earlier builds go first, so this run has room to build.
-docker builder prune -af >/dev/null 2>&1 || true
 apt-get clean >/dev/null 2>&1 || true
 if [ ! -f /etc/systemd/journald.conf.d/size.conf ]; then
   mkdir -p /etc/systemd/journald.conf.d
@@ -152,6 +150,14 @@ if [ ! -f /etc/systemd/journald.conf.d/size.conf ]; then
   journalctl --vacuum-size=200M >/dev/null 2>&1 || true
 fi
 FREE="$(free_mb)"
+# The build cache of the last deploy is kept: with it only what changed is built again (the
+# package downloads, the slow part, are skipped while the lock files are unchanged). It is
+# given up only when the disk is too full to build with it.
+if [ "$FREE" -lt 2500 ]; then
+  say "Only ${FREE} MB free: dropping the build cache (this build starts from nothing)"
+  docker builder prune -af >/dev/null 2>&1 || true
+  FREE="$(free_mb)"
+fi
 say "Free disk: ${FREE} MB"
 if [ "$FREE" -lt 2500 ]; then
   die "Only ${FREE} MB free on /. A build needs ~2.5 GB of headroom (images ~2.3 GB + build cache). Free some space (docker system df, apt-get autoremove) and re-run."
@@ -215,9 +221,10 @@ for _ in $(seq 1 60); do
   sleep 3
 done
 docker compose -f "$COMPOSE_FILE" ps
-# Drop old image layers and the build cache (the cache alone can hold 1-2 GB).
+# Drop the images this build replaced, and build cache no deploy has used for a week. The rest
+# of the cache (1-2 GB) stays for the next deploy; a run that finds the disk too full drops it.
 docker image prune -f >/dev/null 2>&1 || true
-docker builder prune -af >/dev/null 2>&1 || true
+docker builder prune -af --filter "until=168h" >/dev/null 2>&1 || true
 say "Free disk after deploy: $(free_mb) MB"
 
 HTTP_PORT="$(get_kv HTTP_PORT)"; HTTP_PORT="${HTTP_PORT:-80}"

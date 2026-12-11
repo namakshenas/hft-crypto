@@ -82,26 +82,43 @@ command -v openssl >/dev/null || apt-get install -y openssl
 docker compose version >/dev/null 2>&1 || die "docker compose does not work after the install."
 
 # ---- Docker Hub images (python, node, timescaledb)
-# Docker Hub refuses pulls from sanctioned regions too. When it does, pull through the docker.ir
-# mirror (registry-mirrors in /etc/docker/daemon.json; Docker still tries Docker Hub when the
-# mirror fails). Set REGISTRY_MIRROR (environment or .env) to use another mirror, or "off".
-HUB_MIRROR_DEFAULT=https://registry.docker.ir
+# Docker Hub refuses pulls from sanctioned regions too. When it does, pull through Docker Hub
+# mirrors (registry-mirrors in /etc/docker/daemon.json: Docker tries them in order, then Docker
+# Hub). One mirror being down (503) must not stop a deploy, so every mirror below that answers
+# now is set. Set REGISTRY_MIRROR (environment or .env) to choose the mirror(s) yourself, or "off".
+HUB_MIRRORS_DEFAULT="https://registry.docker.ir https://docker.arvancloud.ir https://docker.iranserver.com https://mirror-docker.runflare.com"
+mirror_code() {  # HTTP status of asking a mirror for an image: 200 = serves it, 401 = hands out a token first
+  curl -s -o /dev/null -w '%{http_code}' -m 15 -I \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+    "$1/v2/library/python/manifests/3.12-slim" || true
+}
+working_mirrors() {  # of the mirrors given, the ones that answer now: those serving the image outright first
+  local m code good="" maybe=""
+  for m in "$@"; do
+    code="$(mirror_code "$m")"
+    case "$code" in
+      200) good="$good $m" ;;
+      401) maybe="$maybe $m" ;;
+      *)   say "${m} does not answer (HTTP ${code}): left out" >&2 ;;
+    esac
+  done
+  echo $good $maybe
+}
 registry_answers() {  # a registry answers /v2/ with 200, or 401 (log in first)
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$1/v2/" || true)"
   [ "$code" = "200" ] || [ "$code" = "401" ]
 }
-set_registry_mirror() {  # set_registry_mirror URL|"" ; returns 0 when daemon.json changed
+set_registry_mirror() {  # set_registry_mirror [URL ...] (none = no mirror); returns 0 when daemon.json changed
   command -v python3 >/dev/null || apt-get install -y python3
-  python3 - "$1" <<'PY'
+  python3 - "$@" <<'PY'
 import json, os, sys
-path, mirror = "/etc/docker/daemon.json", sys.argv[1]
+path, want = "/etc/docker/daemon.json", [m for m in sys.argv[1:] if m]
 cfg = {}
 if os.path.exists(path):
     with open(path) as f:
         text = f.read().strip()
     cfg = json.loads(text) if text else {}
-want = [mirror] if mirror else []
 if cfg.get("registry-mirrors", []) == want:
     sys.exit(3)                                   # unchanged
 if want:
@@ -115,24 +132,28 @@ with open(path, "w") as f:
 PY
 }
 configure_hub_mirror() {
-  local mirror="${REGISTRY_MIRROR:-}"
-  [ -n "$mirror" ] || mirror="$(get_kv REGISTRY_MIRROR)"
-  if [ "$mirror" = "off" ]; then
-    mirror=""
-  elif [ -z "$mirror" ]; then
+  local mirrors="${REGISTRY_MIRROR:-}"
+  [ -n "$mirrors" ] || mirrors="$(get_kv REGISTRY_MIRROR)"
+  mirrors="$(echo "$mirrors" | tr ',' ' ')"       # several mirrors: separated by commas or spaces
+  if [ "$mirrors" = "off" ]; then
+    mirrors=""
+  elif [ -z "$mirrors" ]; then
     if registry_answers https://registry-1.docker.io; then
       say "Docker Hub is reachable: pulling images directly"
       return 0                                    # leave daemon.json as it is
     else
-      mirror="$HUB_MIRROR_DEFAULT"
-      say "Docker Hub is blocked from this server: pulling images through ${mirror}"
-      registry_answers "$mirror" || die "Docker Hub is blocked and ${mirror} does not answer either. Set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here and re-run."
+      say "Docker Hub is blocked from this server: looking for mirrors that answer"
+      # shellcheck disable=SC2086
+      mirrors="$(working_mirrors $HUB_MIRRORS_DEFAULT)"
+      [ -n "$mirrors" ] || die "Docker Hub is blocked and none of its mirrors answers (${HUB_MIRRORS_DEFAULT}). Try again in a few minutes, or set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here."
+      say "Pulling images through: ${mirrors}"
     fi
   else
-    say "Pulling Docker Hub images through ${mirror} (REGISTRY_MIRROR)"
+    say "Pulling Docker Hub images through ${mirrors} (REGISTRY_MIRROR)"
   fi
   local rc=0
-  set_registry_mirror "$mirror" || rc=$?
+  # shellcheck disable=SC2086
+  set_registry_mirror $mirrors || rc=$?
   case "$rc" in
     0) say "Restarting Docker to apply the registry mirror setting"; systemctl restart docker ;;
     3) ;;
@@ -208,10 +229,37 @@ chmod 600 .env
 
 configure_hub_mirror
 
+# ---- base images
+# The images the Dockerfiles start from (python, node, uv) are pulled once and kept on the server.
+# A build looks for them here first, so later deploys don't need Docker Hub or a mirror at all;
+# a build that finds none asks the registry every time, and stops when that is down.
+base_images() {  # FROM and COPY --from= images of both Dockerfiles (build stage names have no : or /)
+  { awk 'toupper($1) == "FROM" { print $2 }' backend/Dockerfile frontend/Dockerfile
+    grep -hoE -- '--from=[^ ]+' backend/Dockerfile frontend/Dockerfile | cut -d= -f2
+  } | grep -E '[/:]' | sort -u
+}
+pull_base_images() {
+  local img try
+  for img in $(base_images); do
+    docker image inspect "$img" >/dev/null 2>&1 && continue
+    for try in 1 2 3; do
+      say "Pulling ${img} (try ${try} of 3)"
+      docker pull -q "$img" >/dev/null && continue 2
+      [ "$try" -lt 3 ] && sleep 15
+    done
+    die "Could not pull ${img}. The app that was running is untouched. The registry or its mirror is down or blocked from this server: try again in a few minutes, or set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here."
+  done
+}
+pull_base_images
+
 # ---- build and start
 say "Building and starting containers"
-docker compose -f "$COMPOSE_FILE" up -d --build --remove-orphans \
-  || die "Build or start failed (see above). If an image pull was refused (403 / denied / forbidden), Docker Hub or its mirror is blocked from this server: set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here and re-run."
+if ! docker compose -f "$COMPOSE_FILE" up -d --build --remove-orphans; then
+  say "Build or start failed: trying once more in 20 s"
+  sleep 20
+  docker compose -f "$COMPOSE_FILE" up -d --build --remove-orphans \
+    || die "Build or start failed (see above). If an image pull was refused (403 / denied / forbidden) or the mirror answered 5xx, Docker Hub or its mirror is blocked or down: try again in a few minutes, or set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here."
+fi
 
 say "Waiting for the app to become healthy"
 for _ in $(seq 1 60); do

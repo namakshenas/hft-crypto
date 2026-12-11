@@ -44,6 +44,8 @@ export interface Meta {
     learning_weight: Dec;            // memory: how much of a market's remembered result counts (0 = off)
     learning_half_life_hours: Dec;   // a round trip's weight halves this often (0 = never)
     learning_prior_trips: Dec;       // imaginary round trips at 0 mixed in
+    proven_min_trips: Dec;           // proven markets: judged from this many remembered round trips (0 = off)
+    proven_min_memory_pct: Dec;      // ... and bid only while the memory is above this
   };
 }
 
@@ -81,6 +83,7 @@ export interface MarketRow {
   learned_pct: Dec;             // memory: average result of its own round trips, % of the Toman bought
   learned_trips: Dec;           // round trips in that memory (older ones count less)
   exit_drop_pct: Dec | null;    // selling one order into the bids now: % below our bid (depth check)
+  off: boolean;                 // proven markets: switched off by its own record (no new bid)
   eligible: boolean;
   score: Dec | null;
   our_bid: Dec | null;

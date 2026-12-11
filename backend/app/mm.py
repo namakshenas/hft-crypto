@@ -44,6 +44,8 @@ Every tick (10 s), per market:
 Memory (learning): every market remembers how its own finished round trips ended, as an average
 in % of the Toman bought in which a trip's weight halves every `learning_half_life_hours` and
 `learning_prior_trips` imaginary trips at 0 keep a market with little history near neutral.
+Proven markets: once a market has `proven_min_trips` round trips in that memory, it gets a bid
+only while the memory is above `proven_min_memory_pct`; its trips fade, so it is tried again.
 `learning_weight` x that average is added to the market's edge: a market that lost needs a wider
 gap before it is bid again (until the memory fades), one that earned ranks higher. A good memory
 never lowers the gap needed: the fees must still be paid by the gap.
@@ -177,6 +179,7 @@ class Eval:
     required_pct: Decimal | None = None   # 2 maker fees + edge, + what a bad memory adds
     learned_pct: Decimal = ZERO           # the market's memory: average round-trip result, %
     exit_drop_pct: Decimal | None = None  # selling one order into the bids now: % below our bid
+    off: bool = False                     # proven markets: switched off by its own record
     imbalance: Decimal | None = None
     score: Decimal | None = None
     eligible: bool = False
@@ -381,7 +384,16 @@ class MarketMaker:
         n = m.mem_trips + self.s.mm.learning_prior_trips
         return m.mem_sum / n if n > 0 else ZERO
 
+    def switched_off(self, m: Market) -> bool:
+        """Proven markets: a market with at least `proven_min_trips` round trips in its memory
+        (older ones count less) gets a bid only while that memory is above
+        `proven_min_memory_pct`. Its trips fade, so it is tried again later."""
+        mm = self.s.mm
+        return (mm.proven_min_trips > 0 and m.mem_trips >= mm.proven_min_trips
+                and self.learned_pct(m) <= mm.proven_min_memory_pct)
+
     # ------------------------------------------------------------------ adaptive edge
+
     def _edge_fade(self, ex: str, ts: datetime) -> None:
         """Bring an exchange's forced-exit losses and ask sales forward to `ts` (both halve per
         half-life, so with nothing new the edge falls back as the prior orders take over)."""
@@ -428,6 +440,7 @@ class MarketMaker:
         mm = self.s.mm
         e = Eval()
         e.learned_pct = self.learned_pct(m)
+        e.off = self.switched_off(m)
         if q is None:
             e.reason = "no fresh order book"
             return e
@@ -449,6 +462,9 @@ class MarketMaker:
         e.exit_drop_pct = (b - fill_for_qty(q.bid_levels, mm.order_size_tmn / b, q.bid)) / b * HUNDRED
         if e.spread_pct > mm.max_spread_pct:
             e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
+        elif e.off:
+            e.reason = (f"switched off: its round trips averaged {e.learned_pct:+.2f}% (must be above "
+                        f"{mm.proven_min_memory_pct}% after {mm.proven_min_trips} round trips); tried again as they fade")
         elif e.captured_pct < base:
             e.reason = "gap too narrow for 2 maker fees + edge"
             if e.captured_pct >= fees_pct + mm.min_edge_pct:
@@ -501,6 +517,7 @@ class MarketMaker:
                     if (m := self.markets[(ex, c)]).symbol not in first + cands and m.key in books
                     and not self._cooling(m, now)
                     and (e := self.evaluate(m, books[m.key])).our_bid is not None
+                    and not e.off
                     and e.spread_pct <= self.s.mm.max_spread_pct and e.captured_pct >= e.required_pct]
             scan.sort(key=lambda m: (m.activity_at is not None, m.activity_at or now))
             out[ex] = first + cands + [m.symbol for m in scan[:1]]
@@ -777,7 +794,7 @@ class MarketMaker:
                 "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
                 "buyer_share_pct": m.buyer_share,
                 "learned_pct": e.learned_pct, "learned_trips": m.mem_trips,
-                "exit_drop_pct": e.exit_drop_pct,
+                "exit_drop_pct": e.exit_drop_pct, "off": e.off,
                 "eligible": e.eligible, "score": e.score,
                 "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
                 "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,

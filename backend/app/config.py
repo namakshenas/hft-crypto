@@ -78,6 +78,8 @@ class MMConfig:
     learning_weight: Decimal = Decimal("0.25")         # how much of the remembered result counts (0 = off)
     learning_half_life_hours: Decimal = Decimal("24")  # a round trip's weight halves this often (0 = never)
     learning_prior_trips: Decimal = Decimal("5")       # imaginary trips at 0: little history = near neutral
+    proven_min_trips: Decimal = Decimal("3")           # proven markets: judged from this many remembered trips (0 = off)
+    proven_min_memory_pct: Decimal = Decimal("0")      # ... and bid only while the memory is above this
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         learning_weight=max(D(0), D(m.get("learning_weight", "0.25"))),
         learning_half_life_hours=max(D(0), D(m.get("learning_half_life_hours", "24"))),
         learning_prior_trips=max(D(0), D(m.get("learning_prior_trips", "5"))),
+        proven_min_trips=max(D(0), D(m.get("proven_min_trips", "3"))),
+        proven_min_memory_pct=D(m.get("proven_min_memory_pct", "0")),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

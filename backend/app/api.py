@@ -200,6 +200,7 @@ async def meta():
             "learning_weight": s.mm.learning_weight,
             "learning_half_life_hours": s.mm.learning_half_life_hours,
             "learning_prior_trips": s.mm.learning_prior_trips,
+            "proven_min_trips": s.mm.proven_min_trips, "proven_min_memory_pct": s.mm.proven_min_memory_pct,
         },
     })
 

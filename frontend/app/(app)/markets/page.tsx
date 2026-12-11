@@ -98,7 +98,10 @@ function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; 
             <TableCell className={cn("num", m.buyer_share_pct !== null && Number(m.buyer_share_pct) < minBuyers && "text-red-600")}>
               {m.buyer_share_pct === null ? "—" : pct(m.buyer_share_pct, 0, false)}
             </TableCell>
-            <TableCell className={cn("num", signClass(Number(m.learned_pct).toFixed(2)))}>{Number(m.learned_trips) > 0 ? pct(m.learned_pct, 2) : "—"}</TableCell>
+            <TableCell className={cn("num", signClass(Number(m.learned_pct).toFixed(2)))} title={m.off ? "Switched off by its own record: no new bid until its round trips have faded" : undefined}>
+              {Number(m.learned_trips) > 0 ? pct(m.learned_pct, 2) : "—"}
+              {m.off ? <span className="ml-1 font-sans text-xs text-muted-foreground">off</span> : null}
+            </TableCell>
             <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">{m.activity_at ? ago(m.activity_at, now) : "not yet"}</TableCell>
             <TableCell>{m.eligible ? <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700">yes</Badge> : <span className="text-xs text-muted-foreground">no</span>}</TableCell>
             <TableCell className="text-xs">{m.status}</TableCell>
@@ -148,7 +151,7 @@ export default function MarketsPage() {
         <QuotingTable rows={quoting} />
       </Section>
 
-      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn. Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs.`}>
+      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn. Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs${Number(mm.proven_min_trips) > 0 ? `, and a market with ${Number(mm.proven_min_trips)} or more remembered round trips whose memory is not above ${Number(mm.proven_min_memory_pct)}% is switched off ("off") until they fade` : ""}.`}>
         <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} />
       </Section>
     </>

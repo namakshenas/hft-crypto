@@ -47,6 +47,7 @@ TEST_CONFIG = textwrap.dedent("""
       stop_loss_confirm_ticks: 1
       depth_levels: 20
       learning_weight: 0
+      proven_min_trips: 0
       adaptive_edge_max_pct: 0
     exchanges:
       nobitex: {fees: {maker: 0.002, taker: 0.0025}, trade_requests_per_minute: 36, max_quoted_markets: 2}

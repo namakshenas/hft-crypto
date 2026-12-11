@@ -986,3 +986,88 @@ def test_hard_stop_is_never_under_the_soft_stop(tmp_path):
     assert load_settings(p).mm.hard_stop_loss_pct == D("2")       # clamped: equal = no soft phase
     p.write_text(TEST_CONFIG.replace("      hard_stop_loss_pct: 2\n", "").replace("  hard_stop_loss_pct: 2\n", ""))
     assert load_settings(p).mm.hard_stop_loss_pct == D("4")       # the default when the key is missing
+
+
+# ---------------------------------------------------------------- proven markets
+# Off in the test settings (proven_min_trips 0); these tests use the real defaults: 3 trips, above 0.
+
+def proving(settings, **mm):
+    return replace(settings, mm=replace(settings.mm, proven_min_trips=D("3"), proven_min_memory_pct=D("0"), **mm))
+
+
+async def test_a_market_whose_own_round_trips_lost_gets_no_bid_but_still_sells(settings):
+    e = engine(proving(settings))
+    m = e.markets[KEY]
+    trip(e, m, "0.3", T0)
+    trip(e, m, "-0.8", T0)                                         # 2 trips, net -0.5: too few to judge
+    assert not e.switched_off(m) and e.evaluate(m, book()).off is False
+    await e.on_tick({KEY: book()}, {KEY: history(T0)}, T0)         # baseline
+    t1 = T0 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(T0)}, t1)
+    assert m.bid is not None                                       # still quoted
+    trip(e, m, "0.2", t1)                                          # a third trip 10 s later: the first two have
+    assert D("2.99") < m.mem_trips < 3 and not e.switched_off(m)   # faded a little, so it is not 3 yet
+    trip(e, m, "0", t1)                                            # a fourth: -0.3 in all, 3.99 trips
+    assert e.switched_off(m) and D("-0.034") < e.learned_pct(m) < D("-0.033")
+    t2 = t1 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t2)}, {KEY: history(T0)}, t2)
+    ev = e.evaluate(m, book(t=t2))
+    assert m.bid is None and ev.off and not ev.eligible
+    assert m.status == ("switched off: its round trips averaged -0.03% (must be above 0% after 3 round trips); "
+                        "tried again as they fade")
+    row = next(r for r in e.markets_view({KEY: book(t=t2)}) if (r["exchange"], r["symbol"]) == KEY)
+    assert row["off"] is True and row["eligible"] is False
+    assert e.evaluate(e.markets[(EX, "ETH")], book(coin="ETH")).off is False      # every market on its own record
+    # coin it holds is still offered for sale
+    e._book(m, "buy", D("99901"), D("50"), D(0), "maker", t2)
+    t3 = t2 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t3)}, {KEY: history(T0)}, t3)
+    assert m.bid is None and m.ask is not None and m.ask.price == D("100499")
+
+
+async def test_a_switched_off_market_is_tried_again_when_its_trips_have_faded(settings):
+    e = engine(proving(settings))
+    m = e.markets[KEY]
+    for pct in ("-0.8", "0.1", "0.1"):
+        trip(e, m, pct, T0)
+    assert e.switched_off(m)
+    later = T0 + timedelta(hours=1)                                # 3 trips count as 2.9: under 3 again
+    e._fade(m, later)
+    assert m.mem_trips < 3 and e.learned_pct(m) < 0 and not e.switched_off(m)
+    await e.on_tick({KEY: book(t=later)}, {KEY: history(later)}, later)
+    t = later + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t)}, {KEY: history(later)}, t)
+    assert m.bid is not None
+    # a market that earned stays on, however many trips it has
+    good = e.markets[(EX, "ETH")]
+    for _ in range(6):
+        trip(e, good, "0.1", T0)
+    assert not e.switched_off(good)
+    # exactly at the limit is not above it
+    flat = e.markets[(EX, "GRAM")]
+    for pct in ("0.2", "-0.2", "0"):
+        trip(e, flat, pct, T0)
+    assert e.learned_pct(flat) == 0 and e.switched_off(flat)
+
+
+async def test_proven_markets_free_the_slot_spend_no_trades_call_and_survive_a_restart(settings):
+    s = proving(settings)
+    store = MemoryStore()
+    e = MarketMaker(s, store, [EX])
+    await e.restore()
+    m = e.markets[KEY]
+    for i, price in enumerate((99200, 100100, 100100, 100000)):   # four stored round trips, -0.6% in all
+        t = T0 + timedelta(minutes=i)
+        await e._fill(m, "buy", D("100000"), D("50"), "maker", "quote", t)
+        await e._fill(m, "sell", D(price), D("50"), "maker", "quote", t)
+    assert e.switched_off(m)
+    again = MarketMaker(s, store, [EX])
+    await again.restore()
+    assert again.switched_off(again.markets[KEY]) and again.markets[KEY].mem_trips == m.mem_trips
+    now = T0 + timedelta(minutes=5)
+    books = {(EX, c): book(t=now, coin=c) for c in ("BTC", "ETH", "GRAM")}
+    assert COIN not in again.trade_requests(books, now)[EX]        # neither a candidate nor scanned
+    # switched off in the settings: quoted like any other
+    off = MarketMaker(replace(s, mm=replace(s.mm, proven_min_trips=D("0"))), store, [EX])
+    await off.restore()
+    assert not off.switched_off(off.markets[KEY]) and COIN in off.trade_requests(books, now)[EX]

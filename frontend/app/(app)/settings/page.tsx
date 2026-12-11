@@ -120,11 +120,18 @@ function sections(m: Meta) {
 
   const on = Number(mm.learning_weight) > 0;
   const halfLife = Number(mm.learning_half_life_hours);
+  const provenOn = Number(mm.proven_min_trips) > 0;
   const memory: Row[] = [
     { label: "Memory weight", key: "mm.learning_weight", value: on ? num(mm.learning_weight, 2) : "off",
       help: <>Every market remembers the average result of its own finished round trips, in % of the Toman bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −0.8%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
     { label: "Memory half-life", key: "mm.learning_half_life_hours", value: halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "never forgets",
       help: "The balance of the memory: a round trip counts half as much after this long, a quarter after twice as long. Short = follows the last few trips (and their luck); long = slow to notice that a market changed. A market pushed out by its losses is tried again as they fade." },
+    { label: "Proven markets", key: "mm.proven_min_trips", value: provenOn ? `${num(mm.proven_min_trips, 0)} trips` : "off",
+      help: provenOn
+        ? <>A market is judged on its own record once it has this many round trips in its memory: it gets a new bid only while its memory is above the level in the next row. Otherwise it is switched off (status &quot;switched off: …&quot;, &quot;off&quot; in the Memory column on Markets); coin it holds is still sold. Trips fade with the memory half-life, so the count is not a plain count: three trips from an hour ago count as 2.9, a trip from {halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "any time"} ago as {halfLife > 0 ? "half" : "one"}. {halfLife > 0 ? "That fading is also the second chance: a switched-off market drops under this number again and is tried once more." : "With a memory that never forgets, a switched-off market stays off."} Replayed on the 645 round trips of 8–11 Dec, this turned +0.41M Toman into +0.94M.</>
+        : "Off: a market is never switched off by its own record. From 1 up, a market with that many round trips in its memory gets a new bid only while its memory is above the level in the next row." },
+    { label: "Memory needed", key: "mm.proven_min_memory_pct", value: provenOn ? `above ${pct(mm.proven_min_memory_pct, 2, false)}` : "—",
+      help: "The level a judged market's memory must stay above to keep getting bids. 0 = its remembered round trips must have earned more than they lost. The memory is the same number as the Memory column on Markets." },
     { label: "Prior round trips", key: "mm.learning_prior_trips", value: num(mm.learning_prior_trips, 0),
       help: "This many imaginary round trips with a result of 0 are mixed into every market's average, so one or two trips cannot swing it: a market with little history stays near neutral." },
   ];

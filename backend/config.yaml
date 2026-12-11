@@ -116,6 +116,14 @@ mm:
   # imaginary round trips at 0 are mixed in, so a market with little history stays near neutral.
   learning_half_life_hours: 24
   learning_prior_trips: 5
+  # Proven markets. A market is judged on its own record once it has proven_min_trips round
+  # trips in its memory (faded ones count less; 0 = off): it gets a new bid only while its
+  # memory is above proven_min_memory_pct. Coin it holds is still sold. Its trips fade with
+  # learning_half_life_hours, so a market that was switched off drops under proven_min_trips
+  # and is tried again (never, with a half-life of 0). Replayed on the 645 round trips of
+  # 8-11 Dec, this turned +0.41M into +0.94M (3 trips, above 0).
+  proven_min_trips: 3
+  proven_min_memory_pct: 0
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20

@@ -68,7 +68,7 @@ function QuotingTable({ rows }: { rows: MarketRow[] }) {
   );
 }
 
-function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; minBuyers: number }) {
+function AllMarkets({ rows, now, minBuyers, minMove }: { rows: MarketRow[]; now: number; minBuyers: number; minMove: number }) {
   return (
     <Table>
       <TableHeader>
@@ -79,6 +79,7 @@ function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; 
           <TableHead className="text-right">Imbalance</TableHead>
           <TableHead className="text-right">Trades/min</TableHead>
           <TableHead className="text-right" title="Share of the market's own recent trades started by a buyer (those fill our ask)">Buyers</TableHead>
+          <TableHead className="text-right" title="Lively market check: the typical change of the market's own price from one minute to the next over the last hour (red under the minimum: no new bid)">Price move</TableHead>
           <TableHead className="text-right" title="Memory: the average result of the market's own finished round trips, in % of the Toman bought (recent ones count more)">Memory</TableHead>
           <TableHead>Measured</TableHead>
           <TableHead>Eligible</TableHead>
@@ -97,6 +98,9 @@ function AllMarkets({ rows, now, minBuyers }: { rows: MarketRow[]; now: number; 
             <TableCell className="num">{m.activity === null ? "—" : num(m.activity, 2)}</TableCell>
             <TableCell className={cn("num", m.buyer_share_pct !== null && Number(m.buyer_share_pct) < minBuyers && "text-red-600")}>
               {m.buyer_share_pct === null ? "—" : pct(m.buyer_share_pct, 0, false)}
+            </TableCell>
+            <TableCell className={cn("num", minMove > 0 && m.move_pct !== null && Number(m.move_pct) < minMove && "text-red-600")}>
+              {m.move_pct === null ? "—" : pct(m.move_pct, 2, false)}
             </TableCell>
             <TableCell className={cn("num", signClass(Number(m.learned_pct).toFixed(2)))} title={m.off ? "Switched off by its own record: no new bid until its round trips have faded" : undefined}>
               {Number(m.learned_trips) > 0 ? pct(m.learned_pct, 2) : "—"}
@@ -151,8 +155,8 @@ export default function MarketsPage() {
         <QuotingTable rows={quoting} />
       </Section>
 
-      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn. Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs${Number(mm.proven_min_trips) > 0 ? `, and a market with ${Number(mm.proven_min_trips)} or more remembered round trips whose memory is not above ${Number(mm.proven_min_memory_pct)}% is switched off ("off") until they fade` : ""}.`}>
-        <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} />
+      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.${Number(mm.min_price_move_pct) > 0 ? ` Price move = the typical change of the market's own price from one minute to the next over the last ${mm.price_move_window_minutes} min, from the exchange's 1-minute price history; under ${Number(mm.min_price_move_pct)}% the market gets no new bid (still price).` : ""} Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs${Number(mm.proven_min_trips) > 0 ? `, and a market with ${Number(mm.proven_min_trips)} or more remembered round trips whose memory is not above ${Number(mm.proven_min_memory_pct)}% is switched off ("off") until they fade` : ""}.`}>
+        <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} minMove={Number(mm.min_price_move_pct)} />
       </Section>
     </>
   );

@@ -1,19 +1,22 @@
 """Nobitex. Toman markets are quoted in RIAL: every price is divided by 10.
 
-Rate limits (apidocs.nobitex.ir): order book 300 requests/minute, recent trades 60/minute.
+Rate limits (apidocs.nobitex.ir): order book 300 requests/minute, recent trades 60/minute,
+price history (/market/udf/history, 1-minute candles) 60/minute.
 One call returns every order book; recent trades are one call per market (the last 20 trades).
 """
 from __future__ import annotations
 
 from decimal import Decimal
 
-from .base import TMN, BaseAdapter, Quote, Trade, make_trades, ms_to_dt, now_utc, quote_from_book
+from .base import TMN, BaseAdapter, Quote, Trade, make_trades, ms_to_dt, now_utc, quote_from_book, udf_closes
 
 BASE = "https://apiv2.nobitex.ir"
 RIAL_PER_TOMAN = Decimal("10")
 
 
 class NobitexAdapter(BaseAdapter):
+    has_history = True
+
     async def load_tradable(self) -> set[str] | None:
         # /market/stats lists every market with an isClosed flag ("btc-rls").
         data = await self.get_json(f"{BASE}/market/stats")
@@ -55,3 +58,9 @@ class NobitexAdapter(BaseAdapter):
                  f"{t.get('time')}|{t.get('price')}|{t.get('volume')}|{t.get('type')}")
                 for t in (data.get("trades") or [])]
         return make_trades(self.name, coin, rows, price_divisor=RIAL_PER_TOMAN)
+
+    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+        sym = self.native.get(coin) or f"{coin}IRT"
+        data = await self.get_json(f"{BASE}/market/udf/history", history=True, symbol=sym, resolution="1",
+                                   **self._history_range(minutes))
+        return udf_closes(data)      # in Rial: only the % changes are used

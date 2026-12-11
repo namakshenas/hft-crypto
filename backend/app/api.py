@@ -175,6 +175,7 @@ async def meta():
             "symbol_map": s.exchange(ex).symbol_map,
             "max_requests_per_minute": s.exchange(ex).max_requests_per_minute,
             "trade_requests_per_minute": s.exchange(ex).trade_requests_per_minute,
+            "history_requests_per_minute": next((a.history_rpm for a in c.adapters if a.name == ex), 0),
             "max_quoted_markets": s.max_quoted(ex),
             "own_max_quoted": s.exchange(ex).max_quoted_markets is not None,
         } for ex in names},
@@ -201,6 +202,8 @@ async def meta():
             "learning_half_life_hours": s.mm.learning_half_life_hours,
             "learning_prior_trips": s.mm.learning_prior_trips,
             "proven_min_trips": s.mm.proven_min_trips, "proven_min_memory_pct": s.mm.proven_min_memory_pct,
+            "min_price_move_pct": s.mm.min_price_move_pct,
+            "price_move_window_minutes": s.mm.price_move_window_minutes,
         },
     })
 

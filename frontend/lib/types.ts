@@ -14,6 +14,7 @@ export interface Meta {
     symbol_map: Record<string, string>;
     max_requests_per_minute: number;
     trade_requests_per_minute: number;
+    history_requests_per_minute: number;   // 1-minute price-history calls (0 = none: the lively-market check is not applied)
     max_quoted_markets: number;
     own_max_quoted: boolean;
   }>;
@@ -46,6 +47,8 @@ export interface Meta {
     learning_prior_trips: Dec;       // imaginary round trips at 0 mixed in
     proven_min_trips: Dec;           // proven markets: judged from this many remembered round trips (0 = off)
     proven_min_memory_pct: Dec;      // ... and bid only while the memory is above this
+    min_price_move_pct: Dec;         // lively markets: no bid when its price moved less a minute (0 = off)
+    price_move_window_minutes: number;
   };
 }
 
@@ -80,6 +83,8 @@ export interface MarketRow {
   activity: Dec | null;         // its own trades per minute
   activity_at: string | null;
   buyer_share_pct: Dec | null;  // % of its own trades started by a buyer (null: too few to tell)
+  move_pct: Dec | null;         // its price's typical change from one minute to the next, % (null: not measured)
+  move_at: string | null;
   learned_pct: Dec;             // memory: average result of its own round trips, % of the Toman bought
   learned_trips: Dec;           // round trips in that memory (older ones count less)
   exit_drop_pct: Dec | null;    // selling one order into the bids now: % below our bid (depth check)
@@ -181,6 +186,10 @@ export interface ExchangeHealth {
   trade_errors: number;
   last_trade_error: string | null;
   trade_requests_last_minute: number;
+  history_calls: number;
+  history_errors: number;
+  last_history_error: string | null;
+  history_requests_last_minute: number;
 }
 
 export interface Snapshot {

@@ -1,11 +1,14 @@
 """Tabdeal (Binance-style API). Toman markets (…IRT) are quoted in Toman. One depth call per market;
-recent trades are one call per market (the last 100 trades)."""
+recent trades are one call per market (the last 100 trades). /plots/history/ gives a market's
+1-minute candles: it is what Tabdeal's own chart reads and is not in its API docs (no limit is
+stated: keep the budget small); its symbols are written BTC_IRT."""
 from __future__ import annotations
 
 import asyncio
 import logging
+from decimal import Decimal
 
-from .base import TMN, BaseAdapter, Quote, Trade, make_trades, ms_to_dt, now_utc, quote_from_book
+from .base import TMN, BaseAdapter, Quote, Trade, clean_closes, make_trades, ms_to_dt, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api1.tabdeal.org/r"
@@ -14,6 +17,7 @@ DEPTH_LIMITS = (5, 10, 20, 50, 100)
 
 
 class TabdealAdapter(BaseAdapter):
+    has_history = True
     max_concurrency = 6
 
     async def load_tradable(self) -> set[str] | None:
@@ -56,3 +60,11 @@ class TabdealAdapter(BaseAdapter):
         data = await self.get_json(f"{BASE}/api/v1/trades", trades=True, symbol=sym, limit=100)
         rows = [(t.get("price"), t.get("qty"), ms_to_dt(t.get("time")), str(t.get("id"))) for t in data or []]
         return make_trades(self.name, coin, rows)
+
+    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+        sym = self.native.get(coin) or f"{coin}IRT"
+        data = await self.get_json(f"{BASE}/plots/history/", history=True, symbol=f"{sym[:-3]}_IRT",
+                                   resolution="1", **self._history_range(minutes))
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise RuntimeError("price history: unexpected answer")
+        return clean_closes((k.get("time"), k.get("close")) for k in data["data"] if isinstance(k, dict))

@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 ## Project
-**depocrypt**: a paper **market-making** web app on Iranian (local) crypto exchanges. Every market is **one coin on one local exchange**, run on its own: the app rests a paper bid and ask one price step inside that market's best bid and ask, and earns the gap when both sides fill. It uses **only that market's own order book and its own recent trades**.
+**depocrypt**: a paper **market-making** web app on Iranian (local) crypto exchanges. Every market is **one coin on one local exchange**, run on its own: the app rests a paper bid and ask one price step inside that market's best bid and ask, and earns the gap when both sides fill. It uses **only that market's own data**: its order book, its recent trades and its 1-minute price history, all from that one exchange.
 
 **No arbitrage, no lead-lag, no comparison of any kind between exchanges.** No international exchanges, no USDT/TMN conversion, no fair value, no premium. Never add logic that reads one exchange's data to decide on another.
 
@@ -30,29 +30,33 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 
 ## Stack
 - Backend: Python 3.12, asyncio, `httpx`, FastAPI. Packages managed with **uv** (never pip): dependencies in `backend/pyproject.toml`, exact versions in `backend/uv.lock` (commit it). Add a package with `cd backend && uv add <pkg>` (`uv add --dev` for test tools).
-- Exchanges: one small adapter per local exchange (public REST endpoints: order book + recent trades; no API keys). Each returns the same normalized `Quote` (book) and `Trade` objects.
+- Exchanges: one small adapter per local exchange (public REST endpoints: order book + recent trades + 1-minute price history; no API keys). Each returns the same normalized `Quote` (book) and `Trade` objects.
 - DB: PostgreSQL + TimescaleDB, accessed with `asyncpg` and plain SQL (no ORM).
 - Live updates: Server-Sent Events (SSE) from FastAPI.
 - Frontend: Next.js (App Router) + TypeScript + Tailwind + shadcn/ui.
 - Run: Docker Compose (`db`, `backend`, `frontend`). Dev via `run.sh`, production via `deploy.sh` on Ubuntu 22.04.
 
 ## Market data rules (important)
-1. **Always use bid/ask and the book levels, never last price.** Selling at market walks the bids.
+1. **Always use bid/ask and the book levels, never last price**, for every price we quote, fill, mark or sell at. Selling at market walks the bids. Trade prices are read only as signals (who started a trade; how much the price moves: rules 5 and 6).
 2. **Nobitex quotes Toman markets in Rial. Divide by 10** (books and trades). Verify units for every exchange in its adapter.
 3. Book depth: `mm.depth_levels` (default **20**) levels per side.
 4. Drop any book older than `stale_threshold_seconds` (15) or from a closed market.
 5. Recent trades (per market, public endpoints):
    - Nobitex `/v2/trades/{SYM}IRT` (last 20, Rial), Wallex `/v1/trades?symbol={SYM}TMN`, Bitpin `/api/v1/mth/matches/{SYM}_IRT/`, Tabdeal `/r/api/v1/trades?symbol={SYM}IRT&limit=100`.
    - A trade is identified by its **key** (exchange trade id, or time+price+qty with a `#n` suffix for identical twins), never by timestamp: exchange clocks differ from ours.
-6. Use `Decimal` in Python and `NUMERIC` in Postgres. Never floats for money.
+6. 1-minute price history (per market, public chart endpoints; `fetch_closes` in the adapters; only the closes are used, and only their % changes, so Nobitex's Rial needs no dividing):
+   - Nobitex `/market/udf/history?symbol={SYM}IRT&resolution=1&from&to` and Wallex `/v1/udf/history?symbol={SYM}TMN&resolution=1&from&to` (TradingView UDF: `{"s": "ok", "t": [...], "c": [...]}`, `"no_data"` = empty), Tabdeal `/r/plots/history/?symbol={SYM}_IRT&resolution=1&from&to` (`{"data": [{"time", "close", …}]}`; its chart's own data, not in its API docs). Bitpin's adapter has none (`has_history = False`).
+   - Used only by the lively-market check (below). Nothing is stored.
+7. Use `Decimal` in Python and `NUMERIC` in Postgres. Never floats for money.
 
 ## Rate limits (don't get the IP banned)
 - Every request sends `User-Agent: TraderBot/paper-market-maker-1.0 (read-only public market data)`.
-- Per exchange: `request_interval_seconds` (spacing), `max_requests_per_minute` (overall cap), `trade_requests_per_minute` (recent-trades calls; Nobitex allows 60/min on trades, we use 36).
+- Per exchange: `request_interval_seconds` (spacing), `max_requests_per_minute` (overall cap), `trade_requests_per_minute` (recent-trades calls; Nobitex allows 60/min on trades, we use 36), `history_requests_per_minute` (1-minute price-history calls, default **6** = one market per tick; Nobitex documents 60/min for it, Wallex and Tabdeal state no number; 0 = no calls, and the lively-market check is then not applied on that exchange).
 - Budgets are counted over a rolling 55 s (a minute minus half a tick, so the tick a minute ago has left it) and capped per tick at `rpm × fetch_interval / 60`; the trades budget is also capped by what is left of the overall cap. Worst case 7 ticks fall in one wall-clock minute = 7/6 of the setting: Nobitex trades 42 of 60 allowed (Bitpin, when enabled, 56 of ~60). Keep each setting at most ~85% of the exchange's limit.
 - Fetch all books in one call where the exchange allows it. Bitpin has no all-tickers call: books are fetched per coin, stalest first, within its budget; markets that are quoted or hold coin go first, and `reserve` requests are left for their trades calls.
 - HTTP 429: honour `Retry-After` (or Nobitex's JSON `backOff`). Retry once only if the wait is ≤ 3 s; otherwise raise `RateLimited` and send **nothing** to that exchange until the back-off has passed.
-- Trades calls per tick, per exchange, most needed first: markets with quotes out or coin held, then the best new candidates (up to the free quoting slots), then **one** market whose activity is unknown or oldest (so every market gets measured in turn). Only markets whose book gap is already wide enough are measured, so an exchange whose books are all too narrow (often Bitpin) makes no trades calls at all. Markets in their re-entry cooldown are neither candidates nor scanned.
+- Trades calls per tick, per exchange, most needed first: markets with quotes out or coin held, then the best new candidates (up to the free quoting slots), then **one** market whose activity is unknown or oldest (so every market gets measured in turn). Only markets whose book gap is already wide enough are measured, so an exchange whose books are all too narrow (often Bitpin) makes no trades calls at all. Markets in their re-entry cooldown, switched off by their own record or with a still price are neither candidates nor scanned.
+- Price-history calls per tick, per exchange: the markets whose book alone would allow a bid (gap, memory, proven markets) and that are not in their cooldown, never measured first, then the measure made longest ago; a market is measured again after 60 s at the earliest (12 such markets = each about every 2 minutes).
 - One exchange failing must not stop the others (wrap each fetch, log, continue).
 
 ## Market making (`mm.py`)
@@ -70,6 +74,12 @@ Evaluated every tick, per market. All numbers are defaults in `config.yaml` (`mm
 6. With a bad **memory** (below): `captured_pct ≥` the gap above `+ learning_weight × its average loss`.
 7. **Depth check**: its bid side is not too thin. Selling one order (`order_size_tmn`) straight back into the current bids, walking them as the mark and the stop loss do, must bring an average price at most `max_exit_drop_pct` (default **0.5%**; 0 = off) below our bid (`exit_drop_pct` in `Eval` and the markets view; status `bid side too thin: …`). Normal books drop 0.00–0.25% for one order (measured live on all 36 markets, 9 Dec 2026), so it only stops genuinely thin books; it frees the quoting slot and never stops the ask.
 8. **Proven markets** (below, under Memory): its own record has not switched it off.
+9. **Lively markets**: its own price has been moving. `price_move_pct` = the root mean square of the % changes between the closes of its finished 1-minute candles over the last `price_move_window_minutes` (default **60**; a minute without a candle counts as no change), from the exchange's own price history of that market. It must be at least `min_price_move_pct` (default **0.25**; 0 = off).
+   - Why it works: a price that jumps back and forth means trades on both sides, so after our bid fills our ask fills too; a still price with a wide gap means the bid fills and then nothing happens until the timeout.
+   - Status `still price: it moved 0.12% a minute over the last 60 min (needs 0.25%)`; **Price move** column on Markets (red under the minimum). It frees the quoting slot, spends no trades call on the market, and never stops the ask.
+   - Kept on `Market` (`move_pct`, `move_at`, `move_error`), not stored: after a restart every market is measured again within a couple of minutes. A measure older than 10 minutes is forgotten. **Not measured = no bid** (status `price movement not measured yet`, with the last error): if an exchange's history endpoint stops answering, that exchange stops buying, and Health shows the errors.
+   - Applied only on exchanges whose adapter has the price history and a budget for it (`engine.history_exchanges`); elsewhere (Bitpin) the rule is skipped.
+   - Why: on the 691 round trips of 8–11 Dec, split in four by this number at the buy: quietest quarter −1.34M (36% forced, average win 0.19%), then −0.41M, +0.44M, liveliest +1.70M (17% forced, average win 0.48%); the quietest lost and the liveliest won in each of the four periods, and inside a market its livelier half did better in 19 of 23 markets. Buying only at ≥ 0.25: +2.25M instead of +0.39M (363 of 691 trips; chosen on the first two periods, the last two gave +0.14M instead of −0.83M). All 691 buys had already passed the activity and buyer-share rules, so it is not the same thing: among busy markets the still ones made +0.05M and the lively ones +1.11M.
 
 **Ranking:** `score = (captured_pct − 2 × maker% + learning_weight × memory) × trades per minute`. Per exchange, the best `max_quoted_markets` **among the markets that can quote this tick** (trades fetched, not in cooldown) get a bid, so a market that missed its trades call doesn't hold a slot empty (`exchanges.<name>.max_quoted_markets`: Nobitex, Wallex, Tabdeal **4**, Bitpin **2**; else the `mm.max_quoted_markets` default **3**). Each quoted market needs a trades call every tick, so this is capped by the trades budget.
 
@@ -131,6 +141,8 @@ Third stretch (9 Dec 20:24 – 10 Dec 12:17 local, 16 h, same run; depth check a
 Second run (8 Dec 12:52 – 9 Dec 20:24 local, 31.5 h, 1,073 fills, 300M on 3 exchanges; one order per market, maker exit and buyer share live from the start, memory from ~3 h in, minimum buy for the last ~6 h): **+1.13M Toman** realized (≈ +0.29% of the capital a day), 350 round trips, 81% won, profit factor 1.53, fees 5.21M (82% of the PnL before fees). 279 trips closed by our ask: +3.17M (avg +11,354). Timeouts sold by our ask: 49, −0.80M (avg −16,387, against −39,500 for the first night's market exits); timeouts at market: 10, −0.20M; stop losses: 12, −1.04M (avg −86,581; 10 on Wallex). Nobitex +0.84M (14% forced), Tabdeal +0.47M (16%), Wallex −0.18M (32%). The three GRAM markets made +0.74M of it; 19 of 32 traded markets were profitable. 16:00–20:00 local was the busiest and the only clearly losing window.
 
 **Known weak points** (not rules; decide with data before adding one):
+- **The lively-market check is a replay result, fitted in hindsight.** The 0.25 level comes from 3.5 days (every level from 0.15 to 0.35 beat the run, 60 min better than 30 or 120). It halves the number of buys (markets are lively 12% of the time on Nobitex, 19% on Wallex, 45% on Tabdeal), so proven markets judges each market more slowly. It does not stop stop losses (10 of 30 were in the liveliest quarter). Part of it may be the same as asking for a wider gap (lively markets also had bigger wins); the fills don't hold the gap at the buy, so that could not be separated. Compare the forced-exit share on Performance after a full day.
+- **Rules are added, never removed.** Fills show only the buys that happened, so a replay can test skipping buys but never loosening a rule. Most rules (activity, buyer share, imbalance, depth, memory, proven markets, adaptive edge, lively markets) are guesses at one question: after the bid fills, will the ask fill too? Removing one needs a replay of the stored books and trades (`quotes`, `market_trades`), not of the fills. The adaptive edge is the first candidate: its premise (an exchange's recent forced exits predict the next) showed no signal.
 - **Proven markets is a replay result, not a live one.** The replay assumes the trips it keeps would have gone the same way. In a falling market even proven markets lose (period C: 48 such trips, −0.18M), so it cuts losses there but does not stop them; and it can switch off most markets at once, leaving little to trade until they fade back.
 - **The strategy follows the market.** Median price change of the markets and result: 8–9 Dec +0.95% → +849k a day; 9–10 Dec −1.90% → +159k a day; 10–11 Dec −3.17% → −825k a day (asks filled 3.8 times an hour instead of 8–9, timeouts cost −27,700 instead of −16,000). It only ever holds coin, so it earns in flat or rising markets and gives it back in falling ones. Tested without finding a signal: the market's own price change over the 2–24 h before a buy, and the exchange's forced exits in the 2 h before it (the premise of the adaptive edge). 16:00–20:00 local lost on all three days (−0.46M): too few days to act on.
 - **Wallex lost in every period** (−0.19M, −0.20M, −0.41M; 34% forced against 18–20%), but not as a whole: Wallex SOL +0.46M and TRX +0.15M, its other nine markets −1.41M. Left to the proven-markets rule.
@@ -152,7 +164,7 @@ Recalculated on every tick and pushed over SSE (a snapshot, plus a `fill` event 
 - Fee check at startup: log each exchange's round-trip maker fee and the gap needed.
 
 ## Config (`backend/config.yaml`)
-Everything except the exchange and coin lists: fetch interval, stale threshold, HTTP timeout, market-status refresh, `symbol_fallbacks`; `paper:` (capital); `mm:` (the numbers above); `exchanges.<name>:` fees `maker` / `taker` (placeholder values, **verify on each exchange before relying on them**), `symbol_map`, the request budgets, optional `max_quoted_markets`.
+Everything except the exchange and coin lists: fetch interval, stale threshold, HTTP timeout, market-status refresh, `symbol_fallbacks`; `paper:` (capital); `mm:` (the numbers above); `exchanges.<name>:` fees `maker` / `taker` (placeholder values, **verify on each exchange before relying on them**), `symbol_map`, the request budgets (`trade_requests_per_minute`, `history_requests_per_minute`, `max_requests_per_minute`), optional `max_quoted_markets`.
 
 ## Database (TimescaleDB)
 Schema in one `backend/schema.sql`, applied by the backend at every startup with `CREATE ... IF NOT EXISTS` (idempotent; there is no separate migration step). A later change to an existing table is added there as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` (a structural replacement uses a guarded one-time `DO` block that keeps the old data). Never `DROP` a table holding history.
@@ -169,7 +181,7 @@ All pages sit behind the login. Built with shadcn components (Table, Card, Badge
    - stats (quoting now, eligible, markets whose gap pays the fees, fills);
    - a live **Gap versus fees** bar chart: captured gap ÷ gap needed per market, best first. Each bar is a row of separate 10 px squares with sharp corners (not rounded) that fills the width it gets: the track always spans 0–150%, a wider screen gets more (finer) squares, never bigger ones, spread evenly to end flush. A line two thirds along = 100%, where the gap pays 2 maker fees + edge. Dark green = quoting now, light green = pays, grey = short of it; percent rounded down;
    - **Quoting now** (best bid/ask, our bid/ask with size, captured gap, imbalance, trades/min, coin held, fills, realized, status);
-   - **All markets** per exchange, best first (book gap, captured / needed, imbalance, trades/min, **Buyers** = buyers' share of the trades (red under the minimum), **Memory** = the market's learned average round-trip result, with "off" beside it when the market is switched off by it, when measured, eligible, status).
+   - **All markets** per exchange, best first (book gap, captured / needed, imbalance, trades/min, **Buyers** = buyers' share of the trades (red under the minimum), **Price move** = the lively-market number (red under the minimum), **Memory** = the market's learned average round-trip result, with "off" beside it when the market is switched off by it, when measured, eligible, status).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees (maker share), coin held at cost and at mark, Toman, winning sells, fills per day; a **Coin held** table (qty, avg cost → mark, cost, unrealized in Toman and %, our ask, held time, status), **Balances per exchange** (allocation, Toman, coin held, equity, realized, fees, fills), and **Fills**, newest first (time, market, side, price, qty, Toman, fee, reason and maker/taker, realized, holding after; the page lists the last 100).
    - **Export to Excel** on Fills downloads every stored fill as `.xlsx` (`GET /api/paper/fills.xlsx?tz_offset_minutes=<browser offset>`, built with `openpyxl` in `app/export.py`): times at the viewer's UTC offset, numbers kept as numeric cells (thousands-separator formats; prices keep their own decimals).
    - A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all fills and equity snapshots and starts again from the starting capital (market data is kept).
@@ -179,8 +191,8 @@ All pages sit behind the login. Built with shadcn components (Table, Card, Badge
    - **Round trip** = one market from buying coin until all of it is sold again. **Sharpe / Sortino**: from the return of each finished clock hour (last equity of the hour against the hour before), × √(24 × 365), risk-free rate 0. **Max drawdown**: largest fall of the equity from an earlier high (the starting capital counts as a high).
    - Stats: net PnL, per day, max drawdown (and now), Sharpe (Sortino), profit factor, winning round trips, average win / loss, per round trip (median time), fees (share of the PnL before fees), forced exits (share of the Toman sold), Toman traded (net % of it), winning hours (best / worst).
    - Tables: **How round trips ended** (ask filled; timeout: sold by our ask below break-even; timeout: sold at market; soft stop: sold by our ask below break-even; stop loss: sold at market), **By exchange**, **By market**: round trips, won, forced, result, average, median time. They report each exchange on its own; the strategy never compares them.
-5. **Health**: last tick, tick duration, ticks and errors since start, live SSE clients; per exchange: status, last update, latency, books fetched, trades calls in the last minute / budget, errors (order book + recent trades), errors in a row, last error (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick).
-6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Adaptive edge, Memory, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, **edge now** (live, amber when raised), gap needed, markets quoted, trades calls / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
+5. **Health**: last tick, tick duration, ticks and errors since start, live SSE clients; per exchange: status, last update, latency, books fetched, trades calls in the last minute / budget, price-history calls in the last minute / budget, errors (order book + recent trades + price history), errors in a row, last error (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick).
+6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Adaptive edge, Memory, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, **edge now** (live, amber when raised), gap needed, markets quoted, trades calls / min, price history / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
 API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfolio`, `/api/performance`, `/api/status`, `/api/paper/reset`, `/api/paper/fills.xlsx`, `/api/stream` (SSE), plus the public `/api/auth/*` and `/api/health`.
 
@@ -221,8 +233,8 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
 ```
 backend/
   app/
-    adapters/        # base.py (Quote, Trade, rate limits), nobitex.py, wallex.py, bitpin.py, tabdeal.py
-    collector.py     # 10s loop: books -> trades calls -> store -> market maker -> SSE
+    adapters/        # base.py (Quote, Trade, price history, rate limits), nobitex.py, wallex.py, bitpin.py, tabdeal.py
+    collector.py     # 10s loop: books -> trades + price-history calls -> store -> market maker -> SSE
     book.py          # one market's book: freshness, gap, price step, imbalance, walking the book
     mm.py            # paper market maker (one market = one coin on one exchange)
     api.py           # FastAPI REST + SSE
@@ -264,7 +276,7 @@ git clone <repo-url> hft-crypto && cd hft-crypto && sudo bash deploy.sh
 - Installs Docker Engine + Compose plugin if missing: the official Docker apt repo, or, where Docker refuses the server (403 in blocked regions such as Iran), Ubuntu's own `docker.io` + `docker-compose-v2` + `docker-buildx` (Compose falls back to the GitHub release binary, checked against its sha256). A refused repo is never left in apt's sources.
 - Docker Hub images: pulled directly when Docker Hub answers; otherwise through the `https://registry.docker.ir` mirror (`registry-mirrors` in `/etc/docker/daemon.json`, other keys kept; Docker restarted only when it changes). `REGISTRY_MIRROR` in `.env` forces a mirror URL, or `off`.
 - Copies `.env.example` to `.env` if missing and generates a random Postgres password, `ADMIN_PASSWORD` and `SESSION_SECRET` (`run.sh` keeps the `.env.example` defaults).
-- Runs `docker compose -f docker-compose.prod.yml up -d --build`.
+- Runs `docker compose -f docker-compose.prod.yml up -d --build`. **The build cache is kept between deploys**, so only what changed is built again (the Dockerfiles copy the lock files and install packages before the sources: an update that doesn't touch `uv.lock` / `package-lock.json` downloads nothing). Cache no deploy has used for a week is dropped after the build; all of it is dropped before a build only when less than 2.5 GB is free. Never put `docker builder prune -af` back around the build: it made every deploy start from nothing.
 - Prints the server URL at the end, and a newly generated login once.
 
 **Compose and `.env.example`**

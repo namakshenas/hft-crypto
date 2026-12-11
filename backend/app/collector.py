@@ -121,9 +121,12 @@ class Collector:
                 "last_attempt": None, "last_error": None, "last_error_at": None, "error_count": 0,
                 "consecutive_errors": 0, "quote_count": 0, "latency_ms": None,
                 "trade_calls": 0, "trade_errors": 0, "last_trade_error": None, "trade_requests_last_minute": 0,
+                "history_calls": 0, "history_errors": 0, "last_history_error": None,
+                "history_requests_last_minute": 0,
             }
         store = self.db if self.db is not None else MemoryStore()
         self.engine = MarketMaker(self.s, store, self.local_names)
+        self.engine.history_exchanges = {a.name for a in self.adapters if a.history_rpm > 0}
         await self.engine.restore()
         if run_loop:
             self._task = asyncio.create_task(self._run(), name="collector")
@@ -201,6 +204,27 @@ class Collector:
         await asyncio.gather(*(one(c) for c in coins))
         h["trade_requests_last_minute"] = len(adapter._recent_trade_requests)
 
+    async def _fetch_history(self, adapter: BaseAdapter, coins: list[str], now: datetime) -> None:
+        """1-minute price history of the markets due for it (the lively-market check)."""
+        h = self.health[adapter.name]
+        timeout = min(self.s.http_timeout_seconds, self.s.fetch_interval_seconds * 0.35)
+        minutes = self.s.mm.price_move_window_minutes
+
+        async def one(coin: str) -> None:
+            key = (adapter.name, coin)
+            try:
+                closes = await asyncio.wait_for(adapter.fetch_closes(coin, minutes), timeout=timeout)
+                self.engine.note_closes(key, closes, now)
+                h["history_calls"] += 1
+            except Exception as exc:
+                msg = f"{type(exc).__name__}: {exc}"[:200] or type(exc).__name__
+                self.engine.note_history_error(key, msg)
+                h.update(history_errors=h["history_errors"] + 1, last_history_error=f"{coin}: {msg}")
+                log.warning("%s %s price history failed: %s", adapter.name, coin, msg)
+
+        await asyncio.gather(*(one(c) for c in coins))
+        h["history_requests_last_minute"] = len(adapter._recent_history_requests)
+
     async def tick(self) -> None:
         t0 = time.monotonic()
         results = await asyncio.gather(*(self._fetch_books(a) for a in self.adapters))
@@ -214,8 +238,11 @@ class Collector:
         wants = self.engine.trade_requests(books, now)
         trades: dict[tuple[str, str], list[Trade]] = {}
         errors: dict[tuple[str, str], str] = {}
-        await asyncio.gather(*(self._fetch_trades(a, wants.get(a.name, [])[: a.trade_budget()], trades, errors)
-                               for a in self.adapters))
+        # ... and the 1-minute price history of the markets due for it (a small budget of its own)
+        due = self.engine.history_requests(books, now)
+        await asyncio.gather(
+            *(self._fetch_trades(a, wants.get(a.name, [])[: a.trade_budget()], trades, errors) for a in self.adapters),
+            *(self._fetch_history(a, due.get(a.name, [])[: a.history_budget()], now) for a in self.adapters))
 
         if self.db is not None:
             try:

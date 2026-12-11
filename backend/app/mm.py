@@ -50,6 +50,14 @@ only while the memory is above `proven_min_memory_pct`; its trips fade, so it is
 gap before it is bid again (until the memory fades), one that earned ranks higher. A good memory
 never lowers the gap needed: the fees must still be paid by the gap.
 
+Lively markets: a market gets a new bid only while its own price has been moving. From the
+exchange's 1-minute price history of that market (its own last trades, one small request every
+couple of minutes), the typical change from one minute to the next over the last
+`price_move_window_minutes` must be at least `min_price_move_pct`. A price that jumps back and
+forth means trades on both sides, so after our bid fills our ask fills too; a still price means
+the bid fills and then nothing happens until the timeout. It prices nothing (prices come from
+the book) and never holds back the ask.
+
 Adaptive edge: the edge a market needs over the fees is not fixed at `min_edge_pct`. Per exchange
 it rises to what would have paid for that exchange's own recent forced exits: their losses
 divided by the Toman its ordinary ask sales brought in (plus `adaptive_edge_prior_orders` orders,
@@ -79,6 +87,8 @@ HALF = Decimal("0.5")
 FORGOTTEN = Decimal("0.001")  # a memory worth less than this many round trips is dropped
 FULL_LIST = 20            # a recent-trades list this long may not reach back to the window start
 FLOW_MIN_TRADES = 4       # fewer trades with a known side say nothing about who dominates
+MOVE_REFRESH_SECONDS = 60     # a market's price move is measured again once a new candle can exist
+MOVE_MAX_AGE_SECONDS = 600    # a measure older than this is forgotten (then: not measured, no bid)
 
 
 @dataclass
@@ -122,6 +132,9 @@ class Market:
     activity: Decimal | None = None   # its own trades per minute
     activity_at: datetime | None = None
     buyer_share: Decimal | None = None  # % of its own trades started by a buyer (None: can't tell)
+    move_pct: Decimal | None = None   # its price's typical 1-minute change, % (lively-market check)
+    move_at: datetime | None = None
+    move_error: str | None = None
     seen: set[str] = field(default_factory=set)
     seen_order: deque = field(default_factory=lambda: deque(maxlen=SEEN_KEYS))
     trades_error: str | None = None
@@ -180,6 +193,7 @@ class Eval:
     learned_pct: Decimal = ZERO           # the market's memory: average round-trip result, %
     exit_drop_pct: Decimal | None = None  # selling one order into the bids now: % below our bid
     off: bool = False                     # proven markets: switched off by its own record
+    gap_ok: bool = False                  # the book alone allows a bid (gap, memory, proven markets)
     imbalance: Decimal | None = None
     score: Decimal | None = None
     eligible: bool = False
@@ -212,6 +226,19 @@ def buyer_seller_counts(trades: list[Trade], mid: Decimal | None, start: datetim
             buys += side == "buy"
             sells += side == "sell"
     return buys, sells
+
+
+def price_move_pct(closes: list[tuple[int, Decimal]], now_ts: float, window_minutes: int) -> Decimal:
+    """How much a market's price moves from one minute to the next: the root mean square of the
+    % changes between the closes of its finished 1-minute candles over the last `window_minutes`.
+    A minute without a candle is a minute without a change, so a market that hardly trades comes
+    out near 0. `closes`: (candle start in seconds, close), any order."""
+    start, end = now_ts - window_minutes * 60, now_ts - 60      # a candle starting later isn't finished
+    prices = [c for t, c in sorted(closes) if start <= t <= end and c > 0]
+    changes = [(b - a) / a * HUNDRED for a, b in zip(prices, prices[1:])]
+    if not changes:
+        return ZERO
+    return (sum((x * x for x in changes), ZERO) / max(len(changes), window_minutes - 1)).sqrt()
 
 
 class Store(Protocol):
@@ -254,6 +281,9 @@ class MarketMaker:
         self.s = settings
         self.store = store
         self.exchanges = list(exchanges)
+        # exchanges whose adapter can fetch a market's 1-minute price history (set by the collector):
+        # the lively-market check applies only there
+        self.history_exchanges: set[str] = set()
         self._init_state()
 
     def _init_state(self) -> None:
@@ -434,6 +464,43 @@ class MarketMaker:
             self._fade(m, now)
         for ex in list(self.edge_at):
             self._edge_fade(ex, now)
+        for m in self.markets.values():     # a price move measured too long ago says nothing
+            if m.move_at is not None and (now - m.move_at).total_seconds() > MOVE_MAX_AGE_SECONDS:
+                m.move_pct = m.move_at = None
+
+    # ------------------------------------------------------------------ lively markets
+    def move_applies(self, ex: str) -> bool:
+        return self.s.mm.min_price_move_pct > 0 and ex in self.history_exchanges
+
+    def too_still(self, m: Market) -> bool:
+        """Measured, and its price moved less than `min_price_move_pct` a minute."""
+        return self.move_applies(m.exchange) and m.move_pct is not None and m.move_pct < self.s.mm.min_price_move_pct
+
+    def history_requests(self, books: dict[tuple[str, str], Quote], now: datetime) -> dict[str, list[str]]:
+        """Per exchange, the coins whose 1-minute price history to fetch this tick: markets whose
+        book alone would allow a bid, never measured first, then the measure made longest ago."""
+        out: dict[str, list[str]] = {}
+        for ex in self.exchanges:
+            if not self.move_applies(ex):
+                continue
+            due = [m for c in self.s.coins
+                   if (m := self.markets[(ex, c)]).key in books and not self._cooling(m, now)
+                   and (m.move_at is None or (now - m.move_at).total_seconds() >= MOVE_REFRESH_SECONDS)
+                   and self.evaluate(m, books[m.key]).gap_ok]
+            due.sort(key=lambda m: (m.move_at is not None, m.move_at or now))
+            out[ex] = [m.symbol for m in due]
+        return out
+
+    def note_closes(self, key: tuple[str, str], closes: list[tuple[int, Decimal]], now: datetime) -> None:
+        m = self.markets.get(key)
+        if m is not None:
+            m.move_pct = price_move_pct(closes, now.timestamp(), self.s.mm.price_move_window_minutes)
+            m.move_at, m.move_error = now, None
+
+    def note_history_error(self, key: tuple[str, str], error: str) -> None:
+        m = self.markets.get(key)
+        if m is not None:
+            m.move_error = error
 
     # ------------------------------------------------------------------ evaluation
     def evaluate(self, m: Market, q: Quote | None) -> Eval:
@@ -472,18 +539,25 @@ class MarketMaker:
         elif e.captured_pct < e.required_pct:
             e.reason = (f"memory: its round trips averaged {e.learned_pct:+.2f}%, "
                         f"so it needs a gap of {e.required_pct:.2f}%")
-        elif mm.max_exit_drop_pct > 0 and e.exit_drop_pct > mm.max_exit_drop_pct:
-            e.reason = (f"bid side too thin: selling one order into it now would drop "
-                        f"{e.exit_drop_pct:.2f}% (limit {mm.max_exit_drop_pct}%)")
-        elif m.activity is None:
-            e.reason = "trade activity not measured yet"
-        elif m.activity < mm.min_trades_per_minute:
-            e.reason = f"quiet: {m.activity:.2f} trades/min"
-        elif m.buyer_share is not None and m.buyer_share < mm.min_buyer_share_pct:
-            e.reason = f"sellers dominate: buyers started {m.buyer_share:.0f}% of the trades"
         else:
-            e.eligible = True
-            e.score = (e.captured_pct - fees_pct + learned) * m.activity
+            e.gap_ok = True
+            if self.move_applies(m.exchange) and m.move_pct is None:
+                e.reason = "price movement not measured yet" + (f" ({m.move_error})" if m.move_error else "")
+            elif self.too_still(m):
+                e.reason = (f"still price: it moved {m.move_pct:.2f}% a minute over the last "
+                            f"{mm.price_move_window_minutes} min (needs {mm.min_price_move_pct}%)")
+            elif mm.max_exit_drop_pct > 0 and e.exit_drop_pct > mm.max_exit_drop_pct:
+                e.reason = (f"bid side too thin: selling one order into it now would drop "
+                            f"{e.exit_drop_pct:.2f}% (limit {mm.max_exit_drop_pct}%)")
+            elif m.activity is None:
+                e.reason = "trade activity not measured yet"
+            elif m.activity < mm.min_trades_per_minute:
+                e.reason = f"quiet: {m.activity:.2f} trades/min"
+            elif m.buyer_share is not None and m.buyer_share < mm.min_buyer_share_pct:
+                e.reason = f"sellers dominate: buyers started {m.buyer_share:.0f}% of the trades"
+            else:
+                e.eligible = True
+                e.score = (e.captured_pct - fees_pct + learned) * m.activity
         return e
 
     def _ranked(self, ex: str, books: dict[tuple[str, str], Quote]) -> list[Market]:
@@ -516,9 +590,7 @@ class MarketMaker:
             scan = [m for c in self.s.coins
                     if (m := self.markets[(ex, c)]).symbol not in first + cands and m.key in books
                     and not self._cooling(m, now)
-                    and (e := self.evaluate(m, books[m.key])).our_bid is not None
-                    and not e.off
-                    and e.spread_pct <= self.s.mm.max_spread_pct and e.captured_pct >= e.required_pct]
+                    and self.evaluate(m, books[m.key]).gap_ok and not self.too_still(m)]
             scan.sort(key=lambda m: (m.activity_at is not None, m.activity_at or now))
             out[ex] = first + cands + [m.symbol for m in scan[:1]]
         return out
@@ -793,6 +865,7 @@ class MarketMaker:
                 "spread_pct": e.spread_pct, "captured_pct": e.captured_pct, "required_pct": e.required_pct,
                 "imbalance": e.imbalance, "activity": m.activity, "activity_at": m.activity_at,
                 "buyer_share_pct": m.buyer_share,
+                "move_pct": m.move_pct, "move_at": m.move_at,
                 "learned_pct": e.learned_pct, "learned_trips": m.mem_trips,
                 "exit_drop_pct": e.exit_drop_pct, "off": e.off,
                 "eligible": e.eligible, "score": e.score,

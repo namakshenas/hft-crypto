@@ -1,13 +1,18 @@
 """Wallex. Toman markets (…TMN) are quoted in Toman. One call returns every order book;
-recent trades are one call per market (the last 50 trades)."""
+recent trades are one call per market (the last 50 trades); /v1/udf/history gives a market's
+1-minute candles (the chart's own data; no limit is documented for it: keep the budget small)."""
 from __future__ import annotations
 
-from .base import TMN, BaseAdapter, Quote, Trade, iso_to_dt, make_trades, now_utc, quote_from_book
+from decimal import Decimal
+
+from .base import TMN, BaseAdapter, Quote, Trade, iso_to_dt, make_trades, now_utc, quote_from_book, udf_closes
 
 BASE = "https://api.wallex.ir"
 
 
 class WallexAdapter(BaseAdapter):
+    has_history = True
+
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         data = await self.get_json(f"{BASE}/v2/depth/all")
         ts = now_utc()
@@ -35,3 +40,9 @@ class WallexAdapter(BaseAdapter):
                  f"{t.get('timestamp')}|{t.get('price')}|{t.get('quantity')}|{t.get('isBuyOrder')}")
                 for t in ((data.get("result") or {}).get("latestTrades") or [])]
         return make_trades(self.name, coin, rows)
+
+    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+        sym = self.native.get(coin) or f"{coin}TMN"
+        data = await self.get_json(f"{BASE}/v1/udf/history", history=True, symbol=sym, resolution="1",
+                                   **self._history_range(minutes))
+        return udf_closes(data)

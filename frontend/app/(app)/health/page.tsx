@@ -44,6 +44,7 @@ export default function HealthPage() {
               <TableHead className="text-right">Latency</TableHead>
               <TableHead className="text-right">Books</TableHead>
               <TableHead className="text-right" title="Recent-trades calls in the last minute / budget per minute">Trades calls</TableHead>
+              <TableHead className="text-right" title="1-minute price-history calls in the last minute / budget per minute (the lively market check)">Price history</TableHead>
               <TableHead className="text-right">Errors</TableHead>
               <TableHead className="text-right">In a row</TableHead>
               <TableHead>Last error</TableHead>
@@ -61,12 +62,14 @@ export default function HealthPage() {
                 <TableCell className="num">{e.latency_ms === null ? "—" : `${e.latency_ms} ms`}</TableCell>
                 <TableCell className="num">{e.quote_count}</TableCell>
                 <TableCell className="num">{e.trade_requests_last_minute} / {meta.exchanges[e.exchange]?.trade_requests_per_minute ?? "—"}</TableCell>
-                <TableCell className="num" title="order-book errors + recent-trades errors">{e.error_count} + {e.trade_errors}</TableCell>
+                <TableCell className="num">{meta.exchanges[e.exchange]?.history_requests_per_minute ? `${e.history_requests_last_minute} / ${meta.exchanges[e.exchange].history_requests_per_minute}` : "—"}</TableCell>
+                <TableCell className="num" title="order-book errors + recent-trades errors + price-history errors">{e.error_count} + {e.trade_errors} + {e.history_errors}</TableCell>
                 <TableCell className="num">{e.consecutive_errors}</TableCell>
                 <TableCell className="max-w-[420px] text-xs text-muted-foreground">
                   {e.last_error ? <div><span className="font-mono tabular-nums">{dateTime(e.last_error_at)}</span> · {e.last_error}</div> : null}
                   {e.last_trade_error ? <div>trades · {e.last_trade_error}</div> : null}
-                  {!e.last_error && !e.last_trade_error ? "—" : null}
+                  {e.last_history_error ? <div>price history · {e.last_history_error}</div> : null}
+                  {!e.last_error && !e.last_trade_error && !e.last_history_error ? "—" : null}
                 </TableCell>
               </TableRow>
             ))}

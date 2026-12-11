@@ -2,6 +2,7 @@ import time
 from decimal import Decimal
 
 import httpx
+import pytest
 
 from app.adapters.base import BaseAdapter, RateLimited
 
@@ -223,3 +224,49 @@ def test_bad_trade_rows_are_skipped():
     tr = make_trades("x", "BTC", [("0", "1", None, "a"), ("abc", "1", None, "b"), ("10", "-1", None, "c"),
                                   ("10", "2", None, "d")])
     assert [t.key for t in tr] == ["d"]
+
+
+# ---------------------------------------------------------------- 1-minute price history
+
+async def test_price_history_of_one_market_per_exchange(settings):
+    udf = {"s": "ok", "t": [1797012600, 1797012660, 1797012720], "c": ["13868410186", 13860000002.0, "13850000000"],
+           "o": [1, 1, 1], "h": [1, 1, 1], "l": [1, 1, 1], "v": [0, 0, 0]}
+    plots = {"data": [{"time": 1797012660, "low": 1.0, "high": 2.0, "open": 1.5, "close": 13830521460.0, "volume": 0.1},
+                      {"time": 1797012600, "low": 1.0, "high": 2.0, "open": 1.5, "close": 13807417035.0, "volume": 0.1},
+                      {"time": 1797012720, "close": None}]}
+    cases = {"Nobitex": (udf, "/market/udf/history?symbol=BTCIRT&resolution=1&from=", 3),
+             "Wallex": (udf, "/v1/udf/history?symbol=BTCTMN&resolution=1&from=", 3),
+             "Tabdeal": (plots, "/r/plots/history/?symbol=BTC_IRT&resolution=1&from=", 2)}
+    for name, (payload, url_part, n) in cases.items():
+        a, urls, client = adapter_with(name, settings, payload)
+        closes = await a.fetch_closes("BTC", 60)
+        assert url_part in urls[0] and "&to=" in urls[0], (name, urls)
+        assert len(closes) == n and closes == sorted(closes), name
+        assert closes[0] == (1797012600, Decimal("13868410186") if n == 3 else Decimal("13807417035.0")), name
+        assert len(a._recent_history_requests) == 1 and not a._recent_trade_requests, name
+        assert a.history_rpm == 6 and a.history_budget() == 1, name      # 6 a minute = one per 10 s tick
+        await client.aclose()
+
+
+async def test_price_history_no_data_is_empty_and_an_error_is_raised(settings):
+    a, _, client = adapter_with("Nobitex", settings, {"s": "no_data"})
+    assert await a.fetch_closes("BTC", 60) == []
+    await client.aclose()
+    a, _, client = adapter_with("Tabdeal", settings, {"data": [], "no_data": True})
+    assert await a.fetch_closes("BTC", 60) == []
+    await client.aclose()
+    for name, payload in (("Wallex", {"s": "error", "errmsg": "Invalid resolution!"}), ("Tabdeal", {"detail": "x"})):
+        a, _, client = adapter_with(name, settings, payload)
+        with pytest.raises(RuntimeError):
+            await a.fetch_closes("BTC", 60)
+        await client.aclose()
+    # Tabdeal's chart writes its symbols BTC_IRT; a coin listed under another name keeps that name
+    a, urls, client = adapter_with("Tabdeal", settings, {"data": []})
+    a.native["GRAM"] = "TONIRT"
+    await a.fetch_closes("GRAM", 60)
+    assert "symbol=TON_IRT" in urls[0]
+    await client.aclose()
+    # Bitpin's adapter has no price history: no budget, so the check is not applied there
+    a, _, client = adapter_with("Bitpin", settings, {})
+    assert a.has_history is False and a.history_rpm == 0 and a.history_budget() == 0
+    await client.aclose()

@@ -130,10 +130,38 @@ class RateLimited(RuntimeError):
     """The exchange asked us to back off; no request is sent until the back-off has passed."""
 
 
+def udf_closes(data: Any) -> list[tuple[int, Decimal]]:
+    """(candle start in seconds, close) pairs from a TradingView-UDF history answer
+    ({"s": "ok", "t": [...], "c": [...]}); "no_data" is an empty list, anything else an error."""
+    status = (data or {}).get("s")
+    if status == "no_data":
+        return []
+    if status != "ok":
+        raise RuntimeError(f"price history: {str((data or {}).get('errmsg') or status)[:120]}")
+    return clean_closes(zip(data.get("t") or [], data.get("c") or []))
+
+
+def clean_closes(rows: Iterable[tuple[Any, Any]]) -> list[tuple[int, Decimal]]:
+    out = []
+    for t, c in rows:
+        price = to_dec(c)
+        try:
+            ts = int(float(t))
+        except (TypeError, ValueError):
+            continue
+        if price is None or price <= 0:
+            continue
+        out.append((ts // 1000 if ts > 10**11 else ts, price))     # milliseconds -> seconds
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 class BaseAdapter:
-    """One adapter per local exchange: order books (`fetch`) and recent trades (`fetch_trades`)."""
+    """One adapter per local exchange: order books (`fetch`), recent trades (`fetch_trades`) and,
+    where the exchange has it, the market's 1-minute price history (`fetch_closes`)."""
 
     quote_ccy: str = TMN
+    has_history: bool = False     # the adapter implements fetch_closes
 
     def __init__(self, name: str, settings: Settings, client: httpx.AsyncClient):
         self.name = name
@@ -150,6 +178,8 @@ class BaseAdapter:
         self.trade_rpm = cfg.trade_requests_per_minute
         self._recent_requests: deque[float] = deque()   # monotonic start times (every request)
         self._recent_trade_requests: deque[float] = deque()
+        self.history_rpm = cfg.history_requests_per_minute if self.has_history else 0
+        self._recent_history_requests: deque[float] = deque()
         self._last_fetched: dict[str, float] = {}         # coin -> monotonic time of its last good book
         self.native: dict[str, str] = {}                  # coin -> native symbol last resolved
 
@@ -222,6 +252,15 @@ class BaseAdapter:
         overall = self.request_budget()
         return n if overall is None else min(n, overall)
 
+    def history_budget(self) -> int:
+        """Price-history calls this tick may make (`history_requests_per_minute`, and the overall cap)."""
+        if self.history_rpm <= 0:
+            return 0
+        self._prune(self._recent_history_requests, self._window())
+        n = max(0, min(self._per_tick(self.history_rpm), self.history_rpm - len(self._recent_history_requests)))
+        overall = self.request_budget()
+        return n if overall is None else min(n, overall)
+
     def due_first(self, coins: list[str], budget: int | None, priority: tuple[str, ...] | list[str] = ()) -> list[str]:
         """With a budget: the `priority` coins first, then the ones fetched longest ago."""
         if budget is None:
@@ -247,12 +286,14 @@ class BaseAdapter:
                 delay = None
         return max(1.0, min(delay if delay is not None else 1.0, 120.0))
 
-    async def get_json(self, url: str, *, trades: bool = False, **params: Any) -> Any:
+    async def get_json(self, url: str, *, trades: bool = False, history: bool = False, **params: Any) -> Any:
         for attempt in range(2):
             await self._pace()
             self._recent_requests.append(time.monotonic())
             if trades:
                 self._recent_trade_requests.append(time.monotonic())
+            if history:
+                self._recent_history_requests.append(time.monotonic())
             resp = await self.client.get(url, params=params or None)
             if resp.status_code == 429:
                 # Push back every queued request; retry once only if the wait is short.
@@ -272,6 +313,17 @@ class BaseAdapter:
     async def fetch_trades(self, coin: str) -> list[Trade]:
         """The exchange's latest trades of `coin` (one request), newest or oldest first."""
         raise NotImplementedError
+
+    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+        """1-minute candles of `coin` covering the last `minutes` (one request): (candle start in
+        seconds, close), oldest first. Only the changes between closes are used, so the unit of the
+        price (Rial or Toman) does not matter."""
+        raise NotImplementedError
+
+    @staticmethod
+    def _history_range(minutes: int) -> dict[str, int]:
+        now = int(time.time())
+        return {"from": now - (minutes + 3) * 60, "to": now}
 
     async def close(self) -> None:
         pass

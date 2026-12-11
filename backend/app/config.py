@@ -45,6 +45,7 @@ class ExchangeConfig:
     request_interval_seconds: float = 0.0
     max_requests_per_minute: int = 0      # every request (books + trades); 0 = no overall cap
     trade_requests_per_minute: int = 30   # recent-trades calls (fills of our quotes)
+    history_requests_per_minute: int = 6   # 1-minute price-history calls (lively-market check)
     max_quoted_markets: int | None = None  # None = mm.max_quoted_markets
 
 
@@ -80,6 +81,8 @@ class MMConfig:
     learning_prior_trips: Decimal = Decimal("5")       # imaginary trips at 0: little history = near neutral
     proven_min_trips: Decimal = Decimal("3")           # proven markets: judged from this many remembered trips (0 = off)
     proven_min_memory_pct: Decimal = Decimal("0")      # ... and bid only while the memory is above this
+    min_price_move_pct: Decimal = Decimal("0.25")      # lively markets: no bid when its price moved less a minute (0 = off)
+    price_move_window_minutes: int = 60                # ... measured over this many 1-minute candles
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
             request_interval_seconds=float(ex.get("request_interval_seconds", 0) or 0),
             max_requests_per_minute=int(ex.get("max_requests_per_minute", 0) or 0),
             trade_requests_per_minute=int(ex.get("trade_requests_per_minute", 30) or 0),
+            history_requests_per_minute=max(0, int(ex.get("history_requests_per_minute", 6) or 0)),
             max_quoted_markets=int(ex["max_quoted_markets"]) if ex.get("max_quoted_markets") is not None else None,
         )
     for name in locals_:
@@ -223,6 +227,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         learning_prior_trips=max(D(0), D(m.get("learning_prior_trips", "5"))),
         proven_min_trips=max(D(0), D(m.get("proven_min_trips", "3"))),
         proven_min_memory_pct=D(m.get("proven_min_memory_pct", "0")),
+        min_price_move_pct=max(D(0), D(m.get("min_price_move_pct", "0.25"))),
+        price_move_window_minutes=max(10, int(m.get("price_move_window_minutes", 60))),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

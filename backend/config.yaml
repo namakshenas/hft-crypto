@@ -124,6 +124,16 @@ mm:
   # 8-11 Dec, this turned +0.41M into +0.94M (3 trips, above 0).
   proven_min_trips: 3
   proven_min_memory_pct: 0
+
+  # Lively markets. A market gets a new bid only while its own price has been moving: the typical
+  # change from one minute to the next (root mean square of the % changes between its 1-minute
+  # closes, from the exchange's own price history of that market) over the last
+  # price_move_window_minutes must be at least min_price_move_pct. A price that jumps back and
+  # forth = trades on both sides, so our ask fills after our bid; a still price = the bid fills
+  # and then nothing happens until the timeout. 0 = off. Coin held is always still sold.
+  # On the 691 round trips of 8-11 Dec, buys under 0.25 made -1.86M Toman, the others +2.25M.
+  min_price_move_pct: 0.25
+  price_move_window_minutes: 60
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20
@@ -132,17 +142,23 @@ mm:
 # Resting quotes pay the maker fee; a market exit (timeout / stop loss) pays the taker fee.
 # trade_requests_per_minute: budget for recent-trades calls (one per quoted market per tick).
 # max_requests_per_minute: overall cap on every request to that exchange (0 = none).
+# history_requests_per_minute: budget for 1-minute price-history calls (the lively-market check;
+# one market per call, each market about every 2 minutes). Default 6; 0 = no calls, and then the
+# check is not applied on that exchange.
 exchanges:
   nobitex:
     fees: {maker: 0.0020, taker: 0.0025}
-    # Nobitex docs: recent trades 60 requests/minute, order book 300/minute (per IP).
+    # Nobitex docs: recent trades 60 requests/minute, order book 300/minute, price history
+    # (/market/udf/history) 60/minute (per IP).
     trade_requests_per_minute: 36
+    history_requests_per_minute: 6
     max_quoted_markets: 4
     symbol_map: {}
   wallex:
     fees: {maker: 0.0020, taker: 0.0025}
-    # Wallex answers with x-ratelimit-limit: 600.
+    # Wallex answers with x-ratelimit-limit: 600. No limit is documented for its price history.
     trade_requests_per_minute: 60
+    history_requests_per_minute: 6
     max_quoted_markets: 4
     symbol_map: {}
   bitpin:
@@ -157,7 +173,9 @@ exchanges:
     symbol_map: {}
   tabdeal:
     fees: {maker: 0.0020, taker: 0.0025}
-    # Tabdeal's docs state no number: stay modest.
+    # Tabdeal's docs state no number: stay modest. Its price history (/plots/history/) is the
+    # chart's own data and is not in the API docs.
     trade_requests_per_minute: 36
+    history_requests_per_minute: 6
     max_quoted_markets: 4
     symbol_map: {}

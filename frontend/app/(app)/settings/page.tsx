@@ -74,6 +74,12 @@ function sections(m: Meta) {
       help: <>Fills need trades. A market is quoted only when it has at least this many of its own trades per minute, counted over {mm.activity_window_minutes} min (<span className="font-mono">mm.activity_window_minutes</span>) from the exchange&apos;s recent-trades list.</> },
     { label: "Minimum buyer share", key: "mm.min_buyer_share_pct", value: Number(mm.min_buyer_share_pct) > 0 ? pct(mm.min_buyer_share_pct, 0, false) : "off",
       help: "Our ask is filled by buyers. Each of a market's own recent trades is read as started by a buyer (its price is above the trade before it) or by a seller (below it). While buyers started less than this share, the market gets no bid: sellers dominate, so the bid would fill and the ask would not. Needs at least 4 trades with a known side." },
+    { label: "Lively market check", key: "mm.min_price_move_pct", value: Number(mm.min_price_move_pct) > 0 ? `${pct(mm.min_price_move_pct, 2, false)} / min` : "off",
+      help: Number(mm.min_price_move_pct) > 0
+        ? <>A market gets a new bid only while its own price has been moving: the typical change from one minute to the next (the root mean square of the % changes between its 1-minute closing prices) over the last {mm.price_move_window_minutes} min must be at least this. A price that jumps back and forth means trades on both sides, so after our bid fills our ask fills too; a still price means the bid fills and then nothing happens until the timeout. Status &quot;still price: …&quot;, and the Price move column on Markets. Coin held is still sold. The numbers come from each exchange&apos;s own 1-minute price history of that market (the table below shows the calls per minute); an exchange without one is not held back. On the 691 round trips of 8–11 Dec, buys under 0.25% made −1.86M Toman and the others +2.25M: a replay, not a live result.</>
+        : "Off: a market is bid whatever its price did before. Above 0, a market gets a new bid only while the typical change of its own price from one minute to the next is at least this." },
+    { label: "Price move window", key: "mm.price_move_window_minutes", value: `${mm.price_move_window_minutes} min`,
+      help: "How far back the lively market check looks. Each market is measured again about every 2 minutes; a measure older than 10 minutes is forgotten (then: no new bid until it is measured again)." },
     { label: "Depth check", key: "mm.max_exit_drop_pct", value: Number(mm.max_exit_drop_pct) > 0 ? pct(mm.max_exit_drop_pct, 2, false) : "off",
       help: "No bid where the bid side is too thin: when selling one order straight back into the current bids (walking them, as the mark and the stop loss do) would bring an average price more than this below our bid. Such a buy would start out as a loss and could be stopped out at once. Normal books drop 0.00–0.25% for one order. Coin already held is still sold." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,
@@ -235,7 +241,8 @@ export default function SettingsPage() {
               <TableHead className="text-right">Gap needed</TableHead>
               <TableHead className="text-right" title="exchanges.<name>.max_quoted_markets, else mm.max_quoted_markets">Markets quoted</TableHead>
               <TableHead className="text-right" title="exchanges.<name>.trade_requests_per_minute">Trades calls / min</TableHead>
-              <TableHead className="text-right" title="exchanges.<name>.max_requests_per_minute (books + trades)">All requests / min</TableHead>
+              <TableHead className="text-right" title="exchanges.<name>.history_requests_per_minute: 1-minute price-history calls for the lively market check">Price history / min</TableHead>
+              <TableHead className="text-right" title="exchanges.<name>.max_requests_per_minute (books + trades + price history)">All requests / min</TableHead>
               <TableHead>Symbol names</TableHead>
             </TableRow>
           </TableHeader>
@@ -260,6 +267,7 @@ export default function SettingsPage() {
                     {cfg && !cfg.own_max_quoted && <span className="ml-1 text-muted-foreground">(default)</span>}
                   </TableCell>
                   <TableCell className="num">{cfg ? cfg.trade_requests_per_minute : "—"}</TableCell>
+                  <TableCell className="num">{cfg?.history_requests_per_minute ? cfg.history_requests_per_minute : <span className="text-muted-foreground">none</span>}</TableCell>
                   <TableCell className="num">{cfg?.max_requests_per_minute ? cfg.max_requests_per_minute : "not capped"}</TableCell>
                   <TableCell className="text-xs">
                     {map.length ? map.map(([c, n]) => <span key={c} className="mr-2 font-mono">{c} → {n}</span>) : <span className="text-muted-foreground">same as coin</span>}

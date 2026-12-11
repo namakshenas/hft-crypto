@@ -10,7 +10,7 @@ from decimal import Decimal as D
 
 from app.adapters.base import Trade
 from app.book import fill_for_qty, imbalance, price_step, spread_pct
-from app.mm import MarketMaker, MemoryStore, buyer_seller_counts
+from app.mm import MarketMaker, MemoryStore, buyer_seller_counts, price_move_pct
 
 from .conftest import T0, q
 
@@ -1071,3 +1071,105 @@ async def test_proven_markets_free_the_slot_spend_no_trades_call_and_survive_a_r
     off = MarketMaker(replace(s, mm=replace(s.mm, proven_min_trips=D("0"))), store, [EX])
     await off.restore()
     assert not off.switched_off(off.markets[KEY]) and COIN in off.trade_requests(books, now)[EX]
+
+
+# ---------------------------------------------------------------- lively markets
+
+def lively(settings, **mm):
+    """The lively-market check on, for Nobitex (its adapter can fetch the 1-minute price history)."""
+    e = engine(replace(settings, mm=replace(settings.mm, **{"min_price_move_pct": D("0.25"),
+                                                            "price_move_window_minutes": 60, **mm})))
+    e.history_exchanges = {EX}
+    return e
+
+
+def candles(t, prices):
+    """One finished 1-minute candle per price, the last one starting 60 s before `t`."""
+    end = int(t.timestamp()) - 60
+    return [(end - 60 * (len(prices) - 1 - i), D(str(p))) for i, p in enumerate(prices)]
+
+
+STILL = [100000] * 60                                   # the price never changed
+JUMPY = [100000, 100500] * 30                           # +0.5% / -0.4975% every minute
+
+
+def test_price_move_is_the_typical_change_from_one_minute_to_the_next():
+    now = T0.timestamp()
+    # one change of 1% in a 5-minute window: sqrt(1 / 4 minutes) = 0.5
+    assert price_move_pct(candles(T0, [100, 101]), now, 5) == D("0.5")
+    assert price_move_pct(candles(T0, [100, 100, 100, 101, 101]), now, 5) == D("0.5")
+    assert price_move_pct(candles(T0, STILL), now, 60) == 0
+    assert D("0.49") < price_move_pct(candles(T0, JUMPY), now, 60) < D("0.5")
+    # the candle still being built and candles before the window are left out
+    unfinished = [(int(now) - 30, D("200"))]
+    old = [(int(now) - 3600, D("50"))]
+    assert price_move_pct(candles(T0, [100, 101]) + unfinished + old, now, 5) == D("0.5")
+    assert price_move_pct([], now, 60) == 0 and price_move_pct(candles(T0, [100]), now, 60) == 0
+    # a market that hardly trades (few candles) counts its missing minutes as no change
+    assert price_move_pct(candles(T0, [100, 101]), now, 60) < D("0.14")
+
+
+async def test_no_bid_while_the_markets_own_price_stands_still(settings):
+    e = lively(settings)
+    m = e.markets[KEY]
+    books = {KEY: book()}
+    assert e.history_requests(books, T0) == {EX: [COIN]}            # its gap pays: measure it
+    await e.on_tick(books, {KEY: history(T0)}, T0)
+    assert m.bid is None and m.status == "price movement not measured yet"
+    e.note_closes(KEY, candles(T0, STILL), T0)
+    assert m.move_pct == 0 and e.too_still(m)
+    t1 = T0 + timedelta(seconds=10)
+    assert e.history_requests({KEY: book(t=t1)}, t1) == {EX: []}    # measured 10 s ago: not due yet
+    assert e.trade_requests({KEY: book(t=t1)}, t1)[EX] == []        # and no trades call spent on it
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(T0)}, t1)
+    ev = e.evaluate(m, book(t=t1))
+    assert m.bid is None and ev.gap_ok and not ev.eligible
+    assert m.status == "still price: it moved 0.00% a minute over the last 60 min (needs 0.25%)"
+    row = next(r for r in e.markets_view({KEY: book(t=t1)}) if (r["exchange"], r["symbol"]) == KEY)
+    assert row["move_pct"] == 0 and row["move_at"] == T0 and row["eligible"] is False
+    # coin it holds is still offered for sale
+    e._book(m, "buy", D("99901"), D("50"), D(0), "maker", t1)
+    t2 = t1 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t2)}, {KEY: history(T0)}, t2)
+    assert m.bid is None and m.ask is not None and m.ask.price == D("100499")
+
+
+async def test_a_lively_market_is_bid_and_an_old_measure_is_forgotten(settings):
+    e = lively(settings)
+    m = e.markets[KEY]
+    e.note_closes(KEY, candles(T0, JUMPY), T0)
+    assert D("0.49") < m.move_pct < D("0.5") and not e.too_still(m)
+    assert e.trade_requests({KEY: book()}, T0)[EX] == [COIN]
+    await e.on_tick({KEY: book()}, {KEY: history(T0)}, T0)
+    assert m.bid is not None and m.bid.price == D("99901")
+    t1 = T0 + timedelta(seconds=70)
+    assert e.history_requests({KEY: book(t=t1)}, t1) == {EX: [COIN]}     # a new candle can exist: measure again
+    # the history calls keep failing: after 10 minutes the old measure says nothing any more
+    e.note_history_error(KEY, "ReadTimeout")
+    t2 = T0 + timedelta(minutes=10, seconds=10)
+    await e.on_tick({KEY: book(t=t2)}, {KEY: history(t2)}, t2)
+    assert m.move_pct is None and m.bid is None
+    assert m.status == "price movement not measured yet (ReadTimeout)"
+    e.note_closes(KEY, candles(t2, JUMPY), t2)
+    assert m.move_error is None
+    t3 = t2 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t3)}, {KEY: history(t3)}, t3)
+    assert m.bid is not None
+
+
+async def test_price_history_is_asked_only_where_the_gap_pays_never_measured_first(settings):
+    e = lively(settings)
+    eth, xrp = (EX, "ETH"), (EX, "XRP")
+    books = {KEY: book(), eth: book(coin="ETH"), xrp: book(99900, 100100, coin="XRP")}     # XRP: gap too narrow
+    e.note_closes(KEY, candles(T0, JUMPY), T0 - timedelta(minutes=2))
+    assert e.history_requests(books, T0) == {EX: ["ETH", COIN]}
+    e.note_closes(eth, candles(T0, STILL), T0 - timedelta(minutes=5))
+    assert e.history_requests(books, T0) == {EX: ["ETH", COIN]}          # oldest measure first
+    # an exchange whose adapter has no price history is not held back, and the check can be switched off
+    wal = ("wallex", COIN)
+    await e.on_tick({wal: book(ex="wallex")}, {wal: history(T0, ex="wallex")}, T0)
+    assert e.markets[wal].bid is not None and "wallex" not in e.history_requests({wal: book(ex="wallex")}, T0)
+    off = lively(settings, min_price_move_pct=D("0"))
+    assert off.history_requests({KEY: book()}, T0) == {}
+    await off.on_tick({KEY: book()}, {KEY: history(T0)}, T0)
+    assert off.markets[KEY].bid is not None

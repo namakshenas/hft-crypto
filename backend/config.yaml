@@ -136,7 +136,9 @@ mm:
   # forth = trades on both sides, so our ask fills after our bid; a still price = the bid fills
   # and then nothing happens until the timeout. 0 = off. Coin held is always still sold.
   # On the 691 round trips of 8-11 Dec, buys under 0.25 made -1.86M Toman, the others +2.25M.
-  min_price_move_pct: 0.25
+  # 0.20 since 12 Dec 2026 (it was 0.25), to trade more in quiet hours. In the replay of 8-11 Dec
+  # 0.20 made a little less than 0.25 (+2.87M against +3.21M in 72 h) with 19% more buying.
+  min_price_move_pct: 0.20
   price_move_window_minutes: 60
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.

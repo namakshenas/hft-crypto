@@ -13,7 +13,7 @@ HOST="${1:?usage: $0 user@server [project folder on the server]}"
 DIR="${2:-hft-crypto}"
 OUT="${OUT:-$(cd "$(dirname "$0")" && pwd)/replay_data}"
 SOCKET="${TMPDIR:-/tmp}/replay-export-$$"
-SSH=(ssh -o ControlMaster=auto -o ControlPath="$SOCKET" -o ControlPersist=120 ${SSH_OPTS:-} "$HOST")
+SSH=(ssh ${SSH_OPTS:-} -o ControlMaster=auto -o ControlPath="$SOCKET" -o ControlPersist=120 "$HOST")   # your options win
 trap 'ssh -o ControlPath="$SOCKET" -O exit "$HOST" 2>/dev/null || true' EXIT
 mkdir -p "$OUT"
 

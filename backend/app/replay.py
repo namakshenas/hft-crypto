@@ -8,6 +8,7 @@ show only the buys that happened, the stored books and trades show every market 
     uv run python -m app.replay --rules                      # every rule switched off in turn
     uv run python -m app.replay --also imbalance_pull=0.6 --also min_buyer_share_pct=40,imbalance_pull=0.6
     uv run python -m app.replay --from "2026-12-11 22:06" --restore --compare   # against the real run
+    uv run python -m app.replay --from "2026-12-12 13:41" --restore --markets   # why each market got no bid
 
 Data (`backend/replay_data/`, written by `replay_export.sh`, never committed):
   quotes.csv.gz  ts, exchange, symbol, bid, ask, bid_qty, ask_qty, imbalance   (table `quotes`)
@@ -252,6 +253,8 @@ class Run:
     seeded: int                         # how many of them were restored from the real run
     totals: dict
     statuses: Counter                   # market-minutes per status (what held the markets back)
+    by_market: dict[Key, Counter] = field(default_factory=dict)   # the same, per market
+    last_status: dict[Key, str] = field(default_factory=dict)     # each market's status at the end
 
 
 async def replay(data: Data, s: Settings, start: float | None = None, end: float | None = None,
@@ -274,6 +277,7 @@ async def replay(data: Data, s: Settings, start: float | None = None, end: float
 
     latest: dict[Key, Quote] = {}
     statuses: Counter = Counter()
+    by_market: dict[Key, Counter] = {k: Counter() for k in engine.markets}
     n, now = 0, _utc(begin)
     for t, quotes in data.ticks(start, end):
         for q in quotes:
@@ -289,10 +293,14 @@ async def replay(data: Data, s: Settings, start: float | None = None, end: float
                 engine.note_closes((ex, c), data.closes_at((ex, c), t + 0.5, s.mm.price_move_window_minutes), now)
         await engine.on_tick(books, trades, now)
         if n % STATUS_EVERY == 0:
-            statuses.update(_status_head(m.status) for m in engine.markets.values())
+            for m in engine.markets.values():
+                head = _status_head(m.status)
+                statuses[head] += 1
+                by_market[m.key][head] += 1
         n += 1
     return Run(start=_utc(begin), end=now, ticks=n, fills=store.fills, seeded=seeded,
-               totals=engine.totals(now), statuses=statuses)
+               totals=engine.totals(now), statuses=statuses, by_market=by_market,
+               last_status={k: m.status for k, m in engine.markets.items()})
 
 
 def _status_head(status: str) -> str:
@@ -443,6 +451,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--rules", action="store_true", help="also replay with every rule switched off in turn")
     p.add_argument("--restore", action="store_true", help="begin from the real run's state at --from")
     p.add_argument("--compare", action="store_true", help="show the real run's round trips of the same period")
+    p.add_argument("--markets", action="store_true", help="list every market: what held it back, and its status at the end")
     p.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1), help="replays run at the same time")
     a = p.parse_args(argv)
     if a.command == "closes":
@@ -493,6 +502,12 @@ def main(argv: list[str] | None = None) -> None:
     total = sum(run.statuses.values()) or 1
     for status, count in run.statuses.most_common(14):
         print(f"  {count / total * 100:5.1f}%  {status}")
+    if a.markets:
+        print(f"\nEvery market ({name}): its two most frequent statuses (% of its minutes), then its status at the end")
+        for key in sorted(run.by_market):
+            minutes = sum(run.by_market[key].values()) or 1
+            top = ", ".join(f"{count / minutes * 100:.0f}% {status}" for status, count in run.by_market[key].most_common(2))
+            print(f"  {key[0]:<8} {key[1]:<5} {top:<70} | {run.last_status[key][:110]}")
     print(f"\nAt the end: realized {_n(run.totals.get('realized_pnl'), sign=True)}, "
           f"unrealized {_n(run.totals.get('unrealized_pnl'), sign=True)} (restored fills included).")
 

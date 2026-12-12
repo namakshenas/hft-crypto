@@ -41,8 +41,8 @@ class WallexAdapter(BaseAdapter):
                 for t in ((data.get("result") or {}).get("latestTrades") or [])]
         return make_trades(self.name, coin, rows)
 
-    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+    async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
         sym = self.native.get(coin) or f"{coin}TMN"
         data = await self.get_json(f"{BASE}/v1/udf/history", history=True, symbol=sym, resolution="1",
-                                   **self._history_range(minutes))
+                                   **self._history_range(minutes, end))
         return udf_closes(data)

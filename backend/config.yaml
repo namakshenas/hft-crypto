@@ -63,7 +63,9 @@ mm:
   # read as buyer-started (price above the trade before it) or seller-started (below it); no bid
   # while buyers are less than this share of them (sellers dominate: the bid would fill and the
   # ask would not). 0 = off.
-  min_buyer_share_pct: 40
+  # Off since 12 Dec 2026 (it was 40): replaying the stored books and trades of 8-11 Dec, the
+  # run did better without it on each of the three days and on the day after (see CLAUDE.md).
+  min_buyer_share_pct: 0
   # Depth check. No bid where the bid side is too thin: when selling one order straight back
   # into the current bids (walking them, as the mark and the stop loss do) would bring an
   # average price more than this % below our bid. Such a buy would start out as a loss and
@@ -72,8 +74,10 @@ mm:
   # Order-book imbalance over the top imbalance_levels levels per side:
   # (bid qty - ask qty) / (bid qty + ask qty), -1..+1. At <= -imbalance_pull (sellers heavy)
   # there is no bid. The ask is never pulled: coin held is the risk, so it is always for sale.
+  # imbalance_pull: 0 = off. Off since 12 Dec 2026 (it was 0.6), for the same reason as the
+  # buyer share above: both stop the bid when sellers dominate, which is when a bid fills.
   imbalance_levels: 5
-  imbalance_pull: 0.6
+  imbalance_pull: 0
   # Markets quoted at once per exchange (best captured gap x trades per minute first). An
   # exchange can set its own under `exchanges`. Each one needs a recent-trades call per tick.
   max_quoted_markets: 3

@@ -60,7 +60,7 @@ class MMConfig:
     min_buyer_share_pct: Decimal        # buyer-started share of its own trades; below it: no bid (0 = off)
     activity_window_minutes: int
     imbalance_levels: int               # book levels per side for the imbalance
-    imbalance_pull: Decimal             # |imbalance| >= this: no quote on the side it runs against
+    imbalance_pull: Decimal             # imbalance <= -this (sellers heavy): no bid (0 = off)
     max_quoted_markets: int             # per exchange (an exchange can set its own)
     inventory_max_hold_minutes: int     # then the ask may go below break-even (a maker exit)
     inventory_hard_exit_minutes: int    # then sell at market (taker)

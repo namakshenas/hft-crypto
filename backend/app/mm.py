@@ -36,7 +36,7 @@ Every tick (10 s), per market:
      ask follows the best ask even below break-even (a maker exit, reason `timeout`: it saves
      crossing the gap and the taker fee). The same while its loss is at the soft stop (reason
      `stop_loss`);
-   - the book's imbalance pulls the bid: sellers heavy (<= -imbalance_pull) -> no bid. The ask
+   - the book's imbalance pulls the bid: sellers heavy (<= -imbalance_pull; 0 = off) -> no bid. The ask
      is never pulled: coin held is the risk, and every sale at or above break-even ends it;
    - a quote is only placed on a market whose trades were fetched this tick, so the next tick
      can tell which trades came after it.
@@ -733,7 +733,7 @@ class MarketMaker:
             return ZERO
         notes = []
         reserved = ZERO
-        pull_bid = e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
+        pull_bid = mm.imbalance_pull > 0 and e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
         # held past the hold limit: sell out, buy no more
         exiting = (m.inv_qty > 0 and m.inv_since is not None
                    and now - m.inv_since >= timedelta(minutes=mm.inventory_max_hold_minutes))

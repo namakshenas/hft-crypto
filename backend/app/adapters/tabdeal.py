@@ -61,10 +61,10 @@ class TabdealAdapter(BaseAdapter):
         rows = [(t.get("price"), t.get("qty"), ms_to_dt(t.get("time")), str(t.get("id"))) for t in data or []]
         return make_trades(self.name, coin, rows)
 
-    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+    async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
         sym = self.native.get(coin) or f"{coin}IRT"
         data = await self.get_json(f"{BASE}/plots/history/", history=True, symbol=f"{sym[:-3]}_IRT",
-                                   resolution="1", **self._history_range(minutes))
+                                   resolution="1", **self._history_range(minutes, end))
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
             raise RuntimeError("price history: unexpected answer")
         return clean_closes((k.get("time"), k.get("close")) for k in data["data"] if isinstance(k, dict))

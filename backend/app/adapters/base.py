@@ -314,15 +314,16 @@ class BaseAdapter:
         """The exchange's latest trades of `coin` (one request), newest or oldest first."""
         raise NotImplementedError
 
-    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+    async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
         """1-minute candles of `coin` covering the last `minutes` (one request): (candle start in
         seconds, close), oldest first. Only the changes between closes are used, so the unit of the
-        price (Rial or Toman) does not matter."""
+        price (Rial or Toman) does not matter. `end` (seconds): the `minutes` before that moment
+        instead of before now (the replay's download of past candles)."""
         raise NotImplementedError
 
     @staticmethod
-    def _history_range(minutes: int) -> dict[str, int]:
-        now = int(time.time())
+    def _history_range(minutes: int, end: int | None = None) -> dict[str, int]:
+        now = int(time.time()) if end is None else int(end)
         return {"from": now - (minutes + 3) * 60, "to": now}
 
     async def close(self) -> None:

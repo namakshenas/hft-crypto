@@ -59,8 +59,8 @@ class NobitexAdapter(BaseAdapter):
                 for t in (data.get("trades") or [])]
         return make_trades(self.name, coin, rows, price_divisor=RIAL_PER_TOMAN)
 
-    async def fetch_closes(self, coin: str, minutes: int) -> list[tuple[int, Decimal]]:
+    async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
         sym = self.native.get(coin) or f"{coin}IRT"
         data = await self.get_json(f"{BASE}/market/udf/history", history=True, symbol=sym, resolution="1",
-                                   **self._history_range(minutes))
+                                   **self._history_range(minutes, end))
         return udf_closes(data)      # in Rial: only the % changes are used

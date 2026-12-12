@@ -46,3 +46,6 @@ pgdata/
 
 # ---- Claude Code local settings (personal, not shared)
 .claude/settings.local.json
+
+# ---- Replay data (order books and trades exported from the server; large, not source)
+backend/replay_data/

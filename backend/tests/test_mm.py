@@ -134,6 +134,9 @@ async def test_imbalance_pulls_the_bid_and_quiet_or_narrow_markets_are_skipped(s
     await e.on_tick({KEY: book(aq=20)}, {KEY: history(T0)}, T0)
     m = e.markets[KEY]
     assert m.bid is None and m.status == "bid pulled: sellers heavy"
+    e = engine(replace(settings, mm=replace(settings.mm, imbalance_pull=D("0"))))     # 0 = off
+    await e.on_tick({KEY: book(aq=20)}, {KEY: history(T0)}, T0)
+    assert e.markets[KEY].bid is not None
     e = engine(settings)
     await e.on_tick({KEY: book()}, {KEY: history(T0, n=3)}, T0)     # 0.3 trades/min
     assert e.markets[KEY].bid is None and e.markets[KEY].status.startswith("quiet")

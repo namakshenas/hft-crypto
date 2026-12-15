@@ -61,8 +61,9 @@ function LoginForm() {
       });
       if (res.ok) {
         const next = params.get("next");
-        // Only same-site paths.
-        window.location.assign(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
+        // Always through the simulation picker; it goes on to `next` (only same-site paths).
+        const ok = next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/select");
+        window.location.assign(ok ? `/select?next=${encodeURIComponent(next)}` : "/select");
         return;
       }
       if (res.status === 429) setError("Too many attempts. Wait a minute and try again.");

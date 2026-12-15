@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import asyncpg
 
@@ -34,6 +36,9 @@ class Database:
             try:
                 self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=10, command_timeout=30)
                 break
+            except asyncpg.InvalidCatalogNameError:
+                # A simulation's own database (arb_usdt) does not exist on its first start.
+                await self.create_database()
             except (OSError, asyncpg.PostgresError) as exc:
                 last = exc
                 log.warning("Database not ready (attempt %d/%d): %s", attempt, retries, exc)
@@ -41,6 +46,22 @@ class Database:
         else:
             raise RuntimeError(f"Could not connect to the database: {last}")
         await self.apply_schema()
+
+    async def create_database(self) -> None:
+        """Create this DSN's database on the same server (asked from its `postgres` database).
+        Nothing else is touched: the other simulation's database is a different one."""
+        name = urlsplit(self.dsn).path.lstrip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            raise RuntimeError(f"Database name {name!r} can't be created automatically")
+        con = await asyncpg.connect(self.dsn, database="postgres")
+        try:
+            if not await con.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
+                await con.execute(f'CREATE DATABASE "{name}"')
+                log.info("Created database %s", name)
+        except asyncpg.DuplicateDatabaseError:
+            pass
+        finally:
+            await con.close()
 
     async def apply_schema(self) -> None:
         sql = SCHEMA_PATH.read_text(encoding="utf-8")

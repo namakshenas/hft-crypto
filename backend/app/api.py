@@ -75,6 +75,8 @@ def validate_fees() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_fees()
+    log.info("Simulation %r (%s): every market is <coin>/%s", settings.simulation, settings.simulation_name,
+             settings.quote_ccy)
     db = None
     if settings.database_url.startswith("memory"):
         log.warning("DATABASE_URL=memory: nothing is persisted (development only)")
@@ -122,6 +124,7 @@ async def health():
     c = state.get("collector")
     db_ok = await db.ping() if db else None
     return {"status": "ok" if db_ok is not False else "degraded", "db": db_ok,
+            "simulation": settings.simulation,
             "last_tick_at": c.last_tick_at.isoformat() if c and c.last_tick_at else None}
 
 
@@ -163,6 +166,11 @@ async def meta():
     s = settings
     names = c.local_names or available_local_exchanges(s)
     return json_response({
+        # This backend's simulation, and all of them (each one is a backend of its own).
+        "simulation": {"id": s.simulation, "name": s.simulation_name, "quote_ccy": s.quote_ccy,
+                       "currency": s.currency},
+        "simulations": [{"id": k, **v} for k, v in s.simulations.items()],
+        "tick_offset_seconds": s.tick_offset_seconds,
         "local_exchanges": names,
         "coins": s.coins,
         "fetch_interval_seconds": s.fetch_interval_seconds,
@@ -249,8 +257,8 @@ async def fills_export(tz_offset_minutes: int = 0):
     UTC offset (Tehran +210), so the times match what the page shows."""
     minutes = clamp_offset(tz_offset_minutes)
     rows = await collector().engine.store.load_fills()
-    body = await asyncio.to_thread(fills_xlsx, rows, minutes)
-    name = fills_filename(datetime.now(timezone.utc), minutes)
+    body = await asyncio.to_thread(fills_xlsx, rows, minutes, settings.quote_ccy)
+    name = fills_filename(datetime.now(timezone.utc), minutes, settings.simulation)
     return Response(
         content=body,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

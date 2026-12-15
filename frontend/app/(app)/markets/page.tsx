@@ -5,7 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Ex, PageTitle, Section, Stat, Waiting } from "@/components/common";
 import { GapChart } from "@/components/gap-chart";
 import { useLive, useNow } from "@/components/live-provider";
-import { ago, price as fmtPrice, num, pct, qty, signClass, toman } from "@/lib/format";
+import { ago, ccy, ccyName, price as fmtPrice, num, pct, qty, signClass, money } from "@/lib/format";
 import type { MarketRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -57,9 +57,9 @@ function QuotingTable({ rows }: { rows: MarketRow[] }) {
             </TableCell>
             <TableCell className="num"><Imb v={m.imbalance} /></TableCell>
             <TableCell className="num">{m.activity === null ? "—" : num(m.activity, 1)}</TableCell>
-            <TableCell className="num">{Number(m.inv_qty) > 0 ? toman(m.inv_cost) : "—"}</TableCell>
+            <TableCell className="num">{Number(m.inv_qty) > 0 ? money(m.inv_cost) : "—"}</TableCell>
             <TableCell className="num">{m.fills}</TableCell>
-            <TableCell className={cn("num", signClass(m.realized))}>{toman(m.realized, { sign: true })}</TableCell>
+            <TableCell className={cn("num", signClass(m.realized))}>{money(m.realized, { sign: true })}</TableCell>
             <TableCell className="text-xs">{m.status}</TableCell>
           </TableRow>
         ))}
@@ -80,7 +80,7 @@ function AllMarkets({ rows, now, minBuyers, minMove }: { rows: MarketRow[]; now:
           <TableHead className="text-right">Trades/min</TableHead>
           <TableHead className="text-right" title="Share of the market's own recent trades started by a buyer (those fill our ask)">Buyers</TableHead>
           <TableHead className="text-right" title="Lively market check: the typical change of the market's own price from one minute to the next over the last hour (red under the minimum: no new bid)">Price move</TableHead>
-          <TableHead className="text-right" title="Memory: the average result of the market's own finished round trips, in % of the Toman bought (recent ones count more)">Memory</TableHead>
+          <TableHead className="text-right" title={`Memory: the average result of the market's own finished round trips, in % of the ${ccyName()} bought (recent ones count more)`}>Memory</TableHead>
           <TableHead>Measured</TableHead>
           <TableHead>Eligible</TableHead>
           <TableHead>Status</TableHead>
@@ -133,7 +133,7 @@ export default function MarketsPage() {
         title="Markets"
         info={<>
           Every market is one coin on one exchange, run on its own (its own book and its own trades). Quotes sit one price step inside
-          the best bid and ask, {toman(mm.order_size_tmn)} TMN each, and are renewed every {meta.fetch_interval_seconds} s.
+          the best bid and ask, {money(mm.order_size_tmn)} {ccy()} each, and are renewed every {meta.fetch_interval_seconds} s.
         </>}
       />
 
@@ -155,7 +155,7 @@ export default function MarketsPage() {
         <QuotingTable rows={quoting} />
       </Section>
 
-      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.${Number(mm.min_price_move_pct) > 0 ? ` Price move = the typical change of the market's own price from one minute to the next over the last ${mm.price_move_window_minutes} min, from the exchange's 1-minute price history; under ${Number(mm.min_price_move_pct)}% the market gets no new bid (still price).` : ""} Memory = the average result of the market's own finished round trips (% of the Toman bought, recent ones count more); a loss there raises the gap it needs${Number(mm.proven_min_trips) > 0 ? `, and a market with ${Number(mm.proven_min_trips)} or more remembered round trips whose memory is not above ${Number(mm.proven_min_memory_pct)}% is switched off ("off") until they fade` : ""}.`}>
+      <Section title="All markets" description={`Per exchange, best first. Trades per minute and the buyers' share of them come from each exchange's recent-trades list over ${mm.activity_window_minutes} min; markets are measured in turn.${Number(mm.min_price_move_pct) > 0 ? ` Price move = the typical change of the market's own price from one minute to the next over the last ${mm.price_move_window_minutes} min, from the exchange's 1-minute price history; under ${Number(mm.min_price_move_pct)}% the market gets no new bid (still price).` : ""} Memory = the average result of the market's own finished round trips (% of the ${ccyName()} bought, recent ones count more); a loss there raises the gap it needs${Number(mm.proven_min_trips) > 0 ? `, and a market with ${Number(mm.proven_min_trips)} or more remembered round trips whose memory is not above ${Number(mm.proven_min_memory_pct)}% is switched off ("off") until they fade` : ""}.`}>
         <AllMarkets rows={all} now={now} minBuyers={Number(mm.min_buyer_share_pct)} minMove={Number(mm.min_price_move_pct)} />
       </Section>
     </>

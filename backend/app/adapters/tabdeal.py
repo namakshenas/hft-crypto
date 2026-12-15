@@ -8,7 +8,7 @@ import asyncio
 import logging
 from decimal import Decimal
 
-from .base import TMN, BaseAdapter, Quote, Trade, clean_closes, make_trades, ms_to_dt, now_utc, quote_from_book
+from .base import BaseAdapter, Quote, Trade, clean_closes, make_trades, ms_to_dt, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api1.tabdeal.org/r"
@@ -22,7 +22,7 @@ class TabdealAdapter(BaseAdapter):
 
     async def load_tradable(self) -> set[str] | None:
         data = await self.get_json(f"{BASE}/api/v1/exchangeInfo")
-        return {m["symbol"] for m in data if m.get("quoteAsset") == "IRT" and m.get("status") == "TRADING"}
+        return {m["symbol"] for m in data if m.get("quoteAsset") == self.suffix and m.get("status") == "TRADING"}
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()
@@ -30,14 +30,23 @@ class TabdealAdapter(BaseAdapter):
         want = self.settings.mm.depth_levels
         limit = next((x for x in DEPTH_LIMITS if x >= want), DEPTH_LIMITS[-1])
 
+        # Under an overall cap (max_requests_per_minute; the USDT simulation sets one, so both
+        # simulations together stay modest): the quoted / held markets first, then the books
+        # fetched longest ago, and `reserve` requests left for the trades calls. No cap = all.
+        budget = self.request_budget()
+        if budget is not None:
+            budget = max(0, budget - reserve)
+        symbols = self.due_first(list(symbols), budget, priority)
+
         async def one(coin: str) -> Quote | None:
-            sym = self.resolve(coin, lambda c: f"{c}IRT")
+            sym = self.resolve(coin, lambda c: f"{c}{self.suffix}")
             if not sym:
                 return None
             async with sem:
                 book = await self.get_json(f"{BASE}/api/v1/depth", symbol=sym, limit=limit)
+            self.mark_fetched(coin)
             return quote_from_book(
-                exchange=self.name, symbol=coin, quote_ccy=TMN,
+                exchange=self.name, symbol=coin, quote_ccy=self.quote_ccy,
                 bids=book.get("bids") or [], asks=book.get("asks") or [],
                 levels=self.settings.mm.depth_levels, ts=now_utc(),
             )
@@ -56,14 +65,14 @@ class TabdealAdapter(BaseAdapter):
         return quotes
 
     async def fetch_trades(self, coin: str) -> list[Trade]:
-        sym = self.native.get(coin) or f"{coin}IRT"
+        sym = self.native.get(coin) or f"{coin}{self.suffix}"
         data = await self.get_json(f"{BASE}/api/v1/trades", trades=True, symbol=sym, limit=100)
         rows = [(t.get("price"), t.get("qty"), ms_to_dt(t.get("time")), str(t.get("id"))) for t in data or []]
         return make_trades(self.name, coin, rows)
 
     async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
-        sym = self.native.get(coin) or f"{coin}IRT"
-        data = await self.get_json(f"{BASE}/plots/history/", history=True, symbol=f"{sym[:-3]}_IRT",
+        sym = self.native.get(coin) or f"{coin}{self.suffix}"
+        data = await self.get_json(f"{BASE}/plots/history/", history=True, symbol=f"{sym[:-len(self.suffix)]}_{self.suffix}",
                                    resolution="1", **self._history_range(minutes, end))
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
             raise RuntimeError("price history: unexpected answer")

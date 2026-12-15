@@ -3,7 +3,7 @@
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Ex, GridTable, PageTitle, Section, StaleBadge, Waiting } from "@/components/common";
 import { useLive } from "@/components/live-provider";
-import { num, pct, price } from "@/lib/format";
+import { ccyName, num, pct, price } from "@/lib/format";
 import type { BookCell } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -47,7 +47,7 @@ export default function LivePricesPage() {
     <>
       <PageTitle
         title="Live prices"
-        info={<>Toman. Each coin on each exchange is its own market; nothing is compared across exchanges. Updates every {meta.fetch_interval_seconds} s.</>}
+        info={<>{ccyName()} pairs. Each coin on each exchange is its own market; nothing is compared across exchanges. Updates every {meta.fetch_interval_seconds} s.</>}
       />
       <Section
         title="Order books"

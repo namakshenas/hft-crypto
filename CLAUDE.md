@@ -6,9 +6,10 @@
 **No arbitrage, no lead-lag, no comparison of any kind between exchanges.** No international exchanges, no USDT/TMN conversion, no fair value, no premium. Never add logic that reads one exchange's data to decide on another.
 
 - **Paper money only.** Never add real order placement or API keys for trading. Spot only: no leverage, no short.
-- Currency: **Toman (TMN)**, formatted only in the frontend, with thousands separators (`12,345,678`); the backend keeps raw `Decimal` values. Prices keep the decimals they really have (`price()` in `lib/format.ts`: Nobitex moves in 0.1-Toman steps, so `14,893.9` is not rounded to `14,894`); PnL, fees and balances are whole Toman (`toman()`).
+- **Two simulations** (since 15 Dec 2026), each on the pairs of ONE quote currency: **Toman pairs** (`tmn`, the first: `<coin>/Toman`) and **USDT pairs** (`usdt`: `<coin>/USDT` on the same exchanges). Same code and rules, but they share nothing: each is a backend process of its own with its own database, its own paper money and its own fills, in its own currency. **Nothing is read across them and nothing is converted** between Toman and USDT. After the login the user chooses which one to look at. See Simulations below.
+- Currency: **Toman (TMN)** in the first simulation, **USDT** in the second, formatted only in the frontend (`lib/format.ts`); the backend keeps raw `Decimal` values. `money()` writes an amount in the currency of the simulation on screen: Toman as whole numbers with thousands separators (`12,345,678`), USDT with three decimals (`1,400.000`; one order is about 17 USDT, a fee 0.034). `price()` keeps the decimals a price really has: Toman up to 2 (Nobitex moves in 0.1-Toman steps, so `14,893.9` is not rounded to `14,894`), USDT 2 to 8 (`45,380.50`, `0.13456`). Never write "Toman" or "TMN" as fixed text on a page: use `ccyName()` / `ccy()`.
 - Fetch interval: **10 seconds**.
-- Test capital: **100,000,000 Toman per local exchange** (300M with the 3 default locals).
+- Test capital: **100,000,000 Toman per local exchange** (300M with the 3 default locals); the USDT simulation **350 USDT per exchange** (about the same at 291,000 Toman a USDT).
 - Keep it simple. No time-series charts and no charting library unless explicitly asked: the UI is live tables, plus one live bar chart on Markets and the score meter on Performance, both plain HTML squares.
 - UI language: **English only, left-to-right (LTR)**. Gregorian dates. No RTL, no Persian text.
 
@@ -18,7 +19,7 @@ Exchange and coin lists are **never hard-coded**. They are read from `.env`:
 LOCAL_EXCHANGES=nobitex,wallex,tabdeal
 COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 ```
-- All markets are Toman markets (`<COIN>IRT` / `<COIN>TMN`).
+- In the Toman simulation all markets are Toman markets (`<COIN>IRT`, Wallex `<COIN>TMN`); in the USDT simulation `<COIN>USDT` (Tabdeal's price history `<COIN>_USDT`, Bitpin `<COIN>_USDT`). The adapter builds the name from the simulation's quote currency (`BaseAdapter.suffix`); both simulations use the same two lists.
 - Each exchange name maps to an adapter through a registry (`adapters/__init__.py`). A name in `.env` with no adapter → log a warning and skip it.
 - Adding or removing a coin, or an exchange that already has an adapter, must need only a `.env` change and a restart.
 - The frontend gets the lists from the backend (`GET /api/meta`), never from its own constants.
@@ -27,6 +28,17 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 - `INTERNATIONAL_EXCHANGES` and `QUOTE_STABLECOIN` from older `.env` files are ignored.
 - **Bitpin** keeps its adapter and `config.yaml` section but is not in the default list (Dec 2026): its books were almost always narrower than the gap needed, so it never quoted and its 100M only diluted the return. Add `bitpin` to `LOCAL_EXCHANGES` to use it.
 - Checked and rejected as replacements: **Saraf** (saraf.app) is a broker with one house price per asset, no public order book and no trade list, so it can't be market-made. **Ramzinex** has public endpoints (`publicapi.ramzinex.com/exchange/api/v1.0/exchange/pairs`, `orderbooks/{pair_id}/buys_sells`, `orderbooks/{pair_id}/trades`; prices in Rial) but answers only Iranian IPs, so it couldn't be tested from outside; not added.
+
+## Simulations
+- Defined under `simulations:` in `config.yaml` (id → `name`, `quote`); the first one is the default. A simulation's block may **override any key of `config.yaml` for itself** (`paper`, `mm`, `exchanges.<name>`, `tick_offset_seconds`): that is how the USDT one gets its sizes and its request budgets. The keys ending in `_tmn` (`order_size_tmn`, `capital_per_exchange_tmn`, `min_buy_tmn`, …) are amounts **in the simulation's own currency**; the names are from when there was one simulation, and the same goes for the `_tmn` columns of `mm_fills` and `equity_snapshots`.
+- **One backend process per simulation**: `SIMULATION=<id>` in its environment (`Settings.simulation`, `quote_ccy`, `currency`). Unknown id = the process refuses to start. Without the variable: the first simulation, so tests, the replay and an old `.env` behave as before.
+- **Its own database**: the first uses `POSTGRES_DB` as always; any other uses `POSTGRES_DB_<id>` (`arb_usdt`), created by that backend at its first start (`Database.create_database`), with the same `schema.sql`. **A deploy, a restart or a reset of one simulation never touches the other's data.** Reset simulation (Portfolio) resets only the one on screen, and says which.
+- USDT sizes (`simulations.usdt`): capital **350** per exchange, order and inventory cap **17**, minimum buy **1.7** (the Toman sizes at about 291,000 Toman a USDT). Everything not overridden (fees, rules, levels) is the same.
+- Amounts that were written "under one Toman" in the engine use `Settings.money_unit` (order size ÷ 5,000,000: exactly 1 in the Toman simulation), so they also work for a 17-USDT order. Write any new absolute amount that way, never as a bare number.
+- Frontend: the cookie `sim` (not a secret, it only routes) names the simulation the browser looks at. The `/api` proxy (`app/api/[...path]/route.ts`, `lib/sim.ts`) sends every call to that simulation's backend: `BACKEND_URL` for the first, `BACKEND_URL_<ID>` for the others; `/api/auth/*` always goes to the first, and its session cookie is valid on all of them (same `SESSION_SECRET`, which must therefore be set). The request header `x-simulation` picks one for a single call (the picker reads both). A cookie naming a simulation this server does not run gets 409 and the browser goes back to the picker.
+- **`/select`** (`app/select/page.tsx`), shown **after every login** and from the switch beside the title in the header (`Toman pairs ⇄`; on phones the currency code): one card per simulation with its live equity, realized PnL, coin held, fills and markets quoting, and "Open …". A simulation whose backend does not answer is shown as "Not running" and can't be opened; the other one is not affected. Choosing sets the cookie and loads the app from the start (a full page load, so no state of the other simulation survives). Logging out forgets the choice.
+- Adding a third simulation: a block in `config.yaml`, a backend service with `SIMULATION=<id>` in `docker-compose.prod.yml` (and in `run.sh`), `BACKEND_URL_<ID>` for the frontend, and request budgets that fit beside the others.
+- **Checked before building it** (15 Dec 2026, 14:50–14:56 local, all 12 coins on the three exchanges, 4 book snapshots, trade lists, price history): USDT books are deep (selling one 17-USDT order straight back costs 0.00–0.20%) but **narrower and quieter than the Toman ones**. Market-snapshots whose gap pays the 0.5% needed: Nobitex 0 of 48 (Toman 0), Wallex 10 of 48 (Toman 16), Tabdeal 0 of 48 (Toman 15); markets with ≥ 0.5 trades a minute: 8 / 1 / 1 of 12 (Toman 10 / 4 / 7); lively markets: 1 / 1 / 0 (Toman 4 / 2 / 6). The only USDT markets with a wide enough gap (Wallex ADA, LINK, LTC, GRAM) traded 0.0–0.4 times a minute. So expect the USDT simulation to trade little under these rules; it is there to measure that over days instead of five minutes.
 
 ## Stack
 - Backend: Python 3.12, asyncio, `httpx`, FastAPI. Packages managed with **uv** (never pip): dependencies in `backend/pyproject.toml`, exact versions in `backend/uv.lock` (commit it). Add a package with `cd backend && uv add <pkg>` (`uv add --dev` for test tools).
@@ -38,7 +50,7 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 
 ## Market data rules (important)
 1. **Always use bid/ask and the book levels, never last price**, for every price we quote, fill, mark or sell at. Selling at market walks the bids. Trade prices are read only as signals (who started a trade; how much the price moves: rules 5 and 6).
-2. **Nobitex quotes Toman markets in Rial. Divide by 10** (books and trades). Verify units for every exchange in its adapter.
+2. **Nobitex quotes Toman markets in Rial. Divide by 10** (books and trades). Its USDT markets are in USDT: nothing is divided (`NobitexAdapter.divisor`). Verify units for every exchange in its adapter.
 3. Book depth: `mm.depth_levels` (default **20**) levels per side.
 4. Drop any book older than `stale_threshold_seconds` (15) or from a closed market.
 5. Recent trades (per market, public endpoints):
@@ -50,6 +62,7 @@ COINS=BTC,ETH,XRP,BNB,SOL,TRX,HYPE,DOGE,ADA,LINK,LTC,GRAM
 7. Use `Decimal` in Python and `NUMERIC` in Postgres. Never floats for money.
 
 ## Rate limits (don't get the IP banned)
+- **Both simulations call the exchanges from the same IP**, as two processes that don't know each other's count, so an exchange's limit is split between them in `config.yaml`: the Toman simulation keeps the budgets it had, the USDT one gets what is left (`simulations.usdt.exchanges`). Nobitex trades: 36 + **12** of 60 (80%; the USDT simulation quotes **1** Nobitex market). Wallex (600/min allowed): about 72 + 48. Tabdeal (no limit stated): about 114 + at most **72**, because there the USDT simulation has an overall cap (`max_requests_per_minute: 72`) for books, trades and price history together: each tick the quoted / held markets' books first, then the books fetched longest ago, with room kept for the trades and price-history calls (`TabdealAdapter.fetch`, as Bitpin does; without a cap, as in the Toman simulation, every book every tick). Bitpin (not in the default list) has no room for two: its USDT budget is 6/min, which means not quoted. The USDT simulation's ticks start **5 s** after the Toman one's (`tick_offset_seconds`), so their calls don't land together. When changing a budget, add up both simulations.
 - Every request sends `User-Agent: TraderBot/paper-market-maker-1.0 (read-only public market data)`.
 - Per exchange: `request_interval_seconds` (spacing), `max_requests_per_minute` (overall cap), `trade_requests_per_minute` (recent-trades calls; Nobitex allows 60/min on trades, we use 36), `history_requests_per_minute` (1-minute price-history calls, default **6** = one market per tick; Nobitex documents 60/min for it, Wallex and Tabdeal state no number; 0 = no calls, and the lively-market check is then not applied on that exchange).
 - Budgets are counted over a rolling 55 s (a minute minus half a tick, so the tick a minute ago has left it) and capped per tick at `rpm × fetch_interval / 60`; the trades budget is also capped by what is left of the overall cap. Worst case 7 ticks fall in one wall-clock minute = 7/6 of the setting: Nobitex trades 42 of 60 allowed (Bitpin, when enabled, 56 of ~60). Keep each setting at most ~85% of the exchange's limit.
@@ -168,10 +181,10 @@ Recalculated on every tick and pushed over SSE (a snapshot, plus a `fill` event 
 - Fee check at startup: log each exchange's round-trip maker fee and the gap needed.
 
 ## Config (`backend/config.yaml`)
-Everything except the exchange and coin lists: fetch interval, stale threshold, HTTP timeout, market-status refresh, `symbol_fallbacks`; `paper:` (capital); `mm:` (the numbers above); `exchanges.<name>:` fees `maker` / `taker` (placeholder values, **verify on each exchange before relying on them**), `symbol_map`, the request budgets (`trade_requests_per_minute`, `history_requests_per_minute`, `max_requests_per_minute`), optional `max_quoted_markets`.
+Everything except the exchange and coin lists: `simulations:` (see Simulations; a block there overrides the rest of the file for that simulation); fetch interval, stale threshold, HTTP timeout, market-status refresh, `symbol_fallbacks`; `paper:` (capital); `mm:` (the numbers above); `exchanges.<name>:` fees `maker` / `taker` (placeholder values, **verify on each exchange before relying on them**), `symbol_map`, the request budgets (`trade_requests_per_minute`, `history_requests_per_minute`, `max_requests_per_minute`), optional `max_quoted_markets`.
 
 ## Database (TimescaleDB)
-Schema in one `backend/schema.sql`, applied by the backend at every startup with `CREATE ... IF NOT EXISTS` (idempotent; there is no separate migration step). A later change to an existing table is added there as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` (a structural replacement uses a guarded one-time `DO` block that keeps the old data). Never `DROP` a table holding history.
+One database per simulation (the first: `POSTGRES_DB`; the USDT one: `POSTGRES_DB_usdt`, created by its backend at its first start), each with the same tables. Schema in one `backend/schema.sql`, applied by each backend to its own database at every startup with `CREATE ... IF NOT EXISTS` (idempotent; there is no separate migration step). A later change to an existing table is added there as a safe `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` (a structural replacement uses a guarded one-time `DO` block that keeps the old data). Never `DROP` a table holding history.
 - `quotes` (hypertable, compressed after 1 day, kept 7 days): `ts, exchange, symbol, quote_ccy, bid, ask, bid_qty, ask_qty, exchange_ts, imbalance`
 - `market_trades` (hypertable, 30-day retention): `ts, received_at, exchange, symbol, price, qty, trade_key` (new trades only)
 - `mm_fills`: `id, ts, exchange, symbol, side, price, qty, notional_tmn, fee_tmn, liquidity, reason, realized_tmn, inv_qty_after, inv_cost_after`
@@ -179,7 +192,7 @@ Schema in one `backend/schema.sql`, applied by the backend at every startup with
 - Old strategy tables (`opportunities`, `signals`, `positions`, `positions_hedged`) are no longer created; a database upgraded from the arbitrage / follower versions keeps them untouched. Nothing reads or writes them.
 
 ## Frontend (minimal)
-All pages sit behind the login. Built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner). The explanation of a page or card sits in a small (i) **info tip** next to its title (`PageTitle info=…`, `Section description=…`; `InfoTip` in `components/info-tip.tsx`, a Radix popover: opens on hover with a mouse, on tap on phones, from the keyboard), never as a paragraph under it:
+All pages sit behind the login and the simulation picker (`/select`, see Simulations), and show the simulation the user chose, in its own currency. Built with shadcn components (Table, Card, Badge, Tabs, Select, Sonner). The explanation of a page or card sits in a small (i) **info tip** next to its title (`PageTitle info=…`, `Section description=…`; `InfoTip` in `components/info-tip.tsx`, a Radix popover: opens on hover with a mouse, on tap on phones, from the keyboard), never as a paragraph under it:
 1. **Live prices** → **Order books**: coin × local exchange grid (a `GridTable`, see Table lines; sticky Coin column): per exchange best bid / ask, the book's own gap (green when it is at least the gap needed there now: 2 maker fees + the edge in effect) and its imbalance.
 2. **Markets**, top to bottom:
    - stats (quoting now, eligible, markets whose gap pays the fees, fills);
@@ -188,7 +201,7 @@ All pages sit behind the login. Built with shadcn components (Table, Card, Badge
    - **All markets** per exchange, best first (book gap, captured / needed, imbalance, trades/min, **Buyers** = buyers' share of the trades (red under the minimum), **Price move** = the lively-market number (red under the minimum), **Memory** = the market's learned average round-trip result, with "off" beside it when the market is switched off by it, when measured, eligible, status).
 3. **Paper portfolio** (updates live): equity, realized PnL, unrealized PnL, fees (maker share), coin held at cost and at mark, Toman, winning sells, fills per day; a **Coin held** table (qty, avg cost → mark, cost, unrealized in Toman and %, our ask, held time, status), **Balances per exchange** (allocation, Toman, coin held, equity, realized, fees, fills), and **Fills**, newest first (time, market, side, price, qty, Toman, fee, reason and maker/taker, realized, holding after; the page lists the last 100).
    - **Export to Excel** on Fills downloads every stored fill as `.xlsx` (`GET /api/paper/fills.xlsx?tz_offset_minutes=<browser offset>`, built with `openpyxl` in `app/export.py`): times at the viewer's UTC offset, numbers kept as numeric cells (thousands-separator formats; prices keep their own decimals).
-   - A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all fills and equity snapshots and starts again from the starting capital (market data is kept).
+   - A two-step **Reset simulation** button (`POST /api/paper/reset` with `{"confirm": "RESET"}`) deletes all fills and equity snapshots **of the simulation on screen** and starts it again from its starting capital (market data is kept; the other simulation is a different database and is not touched). The confirmation names the simulation.
 4. **Performance** (`/performance`, `GET /api/performance`, fetched on open and every minute; not part of the SSE snapshot). Everything is measured from the first fill, from all stored fills and the equity history (`equity_snapshots`, last value per 5 minutes). Logic in `backend/app/performance.py`, pure functions.
    - Top: **Overall performance**, the main indicator: one **score 0–100** with its band (**Poor** < 20 ≤ **Weak** < 40 ≤ **Flat** < 60 ≤ **Good** < 80 ≤ **Strong**; 50 = break-even), drawn as a row of separate sharp-cornered blocks from 0 to 100 that fills the width (`ScoreMeter` in `components/score-meter.tsx`: 10 px wide, 24 px tall, each lit block in the colour of the band it stands in), the five band names below it, then the four ratings as rows of the usual 10 px squares.
    - Score = weighted mean of four ratings, each a straight line from 0 to 100 between two anchors (`RATINGS`): **return per day** (35%; −0.25% → 0, +0.25% → 100 of the capital), **profit factor** of the round trips (35%; 0.5 → 0, 1.5 → 100; no losing round trip = 100), **Sharpe ratio** (20%; −3 → 0, +3 → 100), **max drawdown** (10%; 1% of the capital → 0, 0% → 100; lowest weight because most capital sits in Toman, so a slow loss still shows a small drawdown). A rating without enough data is left out (Sharpe: 12 finished hours; profit factor: 10 round trips; return and drawdown: 1 hour); fewer than two ratings = no score.
@@ -196,9 +209,11 @@ All pages sit behind the login. Built with shadcn components (Table, Card, Badge
    - Stats: net PnL, per day, max drawdown (and now), Sharpe (Sortino), profit factor, winning round trips, average win / loss, per round trip (median time), fees (share of the PnL before fees), forced exits (share of the Toman sold), Toman traded (net % of it), winning hours (best / worst).
    - Tables: **How round trips ended** (ask filled; timeout: sold by our ask below break-even; timeout: sold at market; soft stop: sold by our ask below break-even; stop loss: sold at market), **By exchange**, **By market**: round trips, won, forced, result, average, median time. They report each exchange on its own; the strategy never compares them.
 5. **Health**: last tick, tick duration, ticks and errors since start, live SSE clients; per exchange: status, last update, latency, books fetched, trades calls in the last minute / budget, price-history calls in the last minute / budget, errors (order book + recent trades + price history), errors in a row, last error (stale = no update for 2 × fetch interval + 5 s, i.e. a missed tick).
-6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Adaptive edge, Memory, Capital and quote size, Markets and data, plus a per-exchange table (capital, maker, taker, round trip, **edge now** (live, amber when raised), gap needed, markets quoted, trades calls / min, price history / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
+6. **Settings** (read-only): every setting in effect (from `GET /api/meta`), grouped as Quoting, Fills, Inventory risk, Adaptive edge, Memory, Capital and quote size, Markets and data (which starts with the simulation, its quote currency and its first-tick delay), plus a per-exchange table (capital, maker, taker, round trip, **edge now** (live, amber when raised), gap needed, markets quoted, trades calls / min, price history / min, all requests / min, symbol names), each with its config key and a short explanation. Values change only by editing `config.yaml` / `.env` and restarting.
 
-API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfolio`, `/api/performance`, `/api/status`, `/api/paper/reset`, `/api/paper/fills.xlsx`, `/api/stream` (SSE), plus the public `/api/auth/*` and `/api/health`.
+`GET /api/meta` also carries `simulation` (`id`, `name`, `quote_ccy`, `currency`) and `simulations` (all of them); the live provider sets the page currency from it (`setCurrency`) before any page formats an amount. The Excel export of the USDT simulation is named `fills-usdt-…` and keeps three decimals.
+
+API (per simulation, routed by the frontend proxy): `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfolio`, `/api/performance`, `/api/status`, `/api/paper/reset`, `/api/paper/fills.xlsx`, `/api/stream` (SSE), plus the public `/api/auth/*` and `/api/health`.
 
 ### Live stream
 - `LiveProvider` (`components/live-provider.tsx`) holds one `EventSource` on `/api/stream` for all pages. Events: `clock` (once per connection: the server's time), `snapshot` (every tick), `fill`, `logout`.
@@ -215,7 +230,7 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
   ```
 - Backend: `POST /api/auth/login` checks credentials (constant-time compare) and sets an **httpOnly, SameSite=Lax** signed session cookie (`Secure` when served over HTTPS). `POST /api/auth/logout` clears it. Limit login attempts (5 per minute per IP).
 - **Every** other API route and the SSE stream require a valid session (401 otherwise). Only `/api/auth/*` and `/api/health` are public.
-- Frontend: Next.js middleware redirects unauthenticated users to `/login`; a logout button sits in the header. Built with shadcn Input, Label, Button; shows an error on wrong credentials.
+- Frontend: Next.js middleware (`proxy.ts`) redirects unauthenticated users to `/login`, and signed-in users without a chosen simulation to `/select`; the login page always goes on to `/select`. A logout button sits in the header. Built with shadcn Input, Label, Button; shows an error on wrong credentials.
 
 ### Table lines
 - Grid tables (a coin × exchange matrix such as Order books, or any table with grouped columns) show **every line**: the outer frame including the **top line**, a line under every header and body row, and a vertical line between column groups (each exchange) and after the sticky first column.
@@ -224,7 +239,7 @@ API: `/api/meta`, `/api/snapshot`, `/api/prices`, `/api/markets`, `/api/portfoli
 
 ### Phone view
 - Every page works at **320 px** wide and up with no sideways page scroll (check 320, 375 and tablet ~768 after layout changes).
-- Header on phones: title with "live" and Log out on the first row, the six tabs on their own full-width row with short labels (Prices, Markets, Portfolio, Perf, Health, Settings); the tab row scrolls sideways when they don't all fit. From `sm` (640 px) up: full labels, one row.
+- Header on phones: title, the simulation switch (the currency code), "live" and Log out on the first row, the six tabs on their own full-width row with short labels (Prices, Markets, Portfolio, Perf, Health, Settings); the tab row scrolls sideways when they don't all fit. From `sm` (640 px) up: full labels, one row.
 - Wide tables (Order books, Quoting now, All markets, Health, the Settings exchange table) scroll sideways **inside their card**; the Order books Coin column stays pinned.
 - Settings rules on phones are stacked items (name and value, then the config key, then what it does) instead of a three-column table.
 - Gap versus fees and the Performance ratings on phones: name, value and status on one line, the squares across the full width below (for a rating, its value and anchors on a third line, free to wrap).
@@ -247,18 +262,18 @@ backend/
     export.py        # Fills → Excel (.xlsx) with openpyxl
     replay.py        # offline: the real engine run over the server's stored books and trades (see Replay)
     db.py            # asyncpg pool, applies schema.sql at startup, queries
-    config.py
+    config.py        # settings; which simulation this process runs (SIMULATION) and its overrides
   config.yaml
   schema.sql
   replay_export.sh   # copies the server's stored books, trades and fills into replay_data/
   replay_data/       # that data (large, never committed)
   tests/
 frontend/
-  app/               # (app)/ pages: page.tsx (Live prices), markets, portfolio, performance, health, settings; login; api/[...path] proxy
+  app/               # (app)/ pages: page.tsx (Live prices), markets, portfolio, performance, health, settings; login; select (simulation picker); api/[...path] proxy (to the chosen simulation's backend)
   components/        # common.tsx (GridTable, Section, Stat, …), gap-chart.tsx, score-meter.tsx, live-provider.tsx (SSE), ui/ (shadcn)
-  lib/               # format.ts (toman, price, pct), types.ts
+  lib/               # format.ts (money, price, pct, the page currency), sim.ts (simulation cookie and backends), types.ts
 docker-compose.yml       # development (run.sh starts only db)
-docker-compose.prod.yml  # db, backend, frontend
+docker-compose.prod.yml  # db, backend (Toman pairs), backend-usdt (USDT pairs), frontend
 .env.example
 run.sh
 deploy.sh
@@ -267,7 +282,7 @@ deploy.sh
 ## Running
 Tests: `cd backend && uv run pytest`. Unit-test book math, fills, fees, PnL and the performance numbers with fixed numbers.
 
-**Replay (`backend/app/replay.py`, offline, on a developer's computer).** Runs the real engine (`mm.py`, untouched) over the order books and trades the server stored, with any `mm:` setting changed. It is the way to judge a rule, old or new, and the only way to test LOOSENING one (the fills hold only the buys that happened).
+**Replay (`backend/app/replay.py`, offline, on a developer's computer; the Toman simulation only: the export reads `POSTGRES_DB`).** Runs the real engine (`mm.py`, untouched) over the order books and trades the server stored, with any `mm:` setting changed. It is the way to judge a rule, old or new, and the only way to test LOOSENING one (the fills hold only the buys that happened).
 ```
 cd backend
 ./replay_export.sh root@<server> /root/apps/hft     # books, trades, fills -> replay_data/ (read-only SELECTs)
@@ -292,8 +307,8 @@ Both scripts live in the project root and must work on a fresh clone.
 - Copies `.env.example` to `.env` if `.env` is missing.
 - Starts only the database in Docker (`docker compose up -d db`) and waits until it's healthy.
 - Runs `uv sync` in `backend/` (creates `backend/.venv` from `uv.lock`; uv fetches Python 3.12 if missing).
-- Runs the backend with hot reload (`uvicorn ... --reload`) and the frontend with `npm run dev`, in parallel. Ctrl+C stops both cleanly (`trap`).
-- Prints the URLs: frontend `http://localhost:3000`, API `http://localhost:8000/docs`.
+- Runs one backend per simulation with hot reload (`uvicorn ... --reload`: Toman pairs on `BACKEND_PORT` 8000, USDT pairs on `BACKEND_USDT_PORT` 8001) and the frontend with `npm run dev`, in parallel. Ctrl+C stops all three cleanly (`trap`).
+- Prints the URLs: frontend `http://localhost:3000`, API `http://localhost:8000/docs` and `http://localhost:8001/docs`.
 
 **`sudo bash deploy.sh` (production, Ubuntu 22.04).** The whole deployment is one command on the server, and the same script updates it (`git pull && sudo bash deploy.sh`), so it must stay safe to re-run:
 ```
@@ -308,5 +323,5 @@ git clone <repo-url> hft-crypto && cd hft-crypto && sudo bash deploy.sh
 - Prints the server URL at the end, and a newly generated login once.
 
 **Compose and `.env.example`**
-- `docker-compose.prod.yml`: `db`, `backend`, `frontend` (production build, `next start`), all with `restart: unless-stopped` and healthchecks. Only the frontend is exposed, on port 80; it proxies `/api` to the backend. DB data in a named volume. Container logs are rotated (10 MB × 3 per service).
-- `.env.example`: all settings with safe defaults: DB credentials, ports, API URL, the `LOCAL_EXCHANGES` and `COINS` lists, the four login settings and `REGISTRY_MIRROR`.
+- `docker-compose.prod.yml`: `db`, `backend` (Toman pairs), `backend-usdt` (USDT pairs: the same image settings with `SIMULATION: usdt`), `frontend` (production build, `next start`), all with `restart: unless-stopped` and healthchecks. Only the frontend is exposed, on port 80; it proxies `/api` to the backend of the chosen simulation (`BACKEND_URL`, `BACKEND_URL_USDT`, set in the compose file, so an existing `.env` needs no change). The frontend waits only for `backend`: a USDT backend that fails to start never keeps the app or the Toman simulation down. DB data in a named volume. Container logs are rotated (10 MB × 3 per service).
+- `.env.example`: all settings with safe defaults: DB credentials, ports, the API URL of each simulation, the `LOCAL_EXCHANGES` and `COINS` lists, the four login settings and `REGISTRY_MIRROR`.

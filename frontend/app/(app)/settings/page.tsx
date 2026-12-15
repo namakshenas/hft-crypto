@@ -3,7 +3,7 @@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Ex, PageTitle, Section, Waiting } from "@/components/common";
 import { useLive } from "@/components/live-provider";
-import { num, pct, toman } from "@/lib/format";
+import { ccy, ccyName, num, pct, money } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Meta } from "@/lib/types";
 
@@ -105,7 +105,7 @@ function sections(m: Meta) {
 
   const softPhase = Number(mm.hard_stop_loss_pct) > Number(mm.stop_loss_pct);
   const risk: Row[] = [
-    { label: "Coin per market", key: "mm.max_inventory_tmn", value: toman(mm.max_inventory_tmn),
+    { label: "Coin per market", key: "mm.max_inventory_tmn", value: money(mm.max_inventory_tmn),
       help: "At most this much coin (at cost) per market. Once less than half an order fits under it, there is no new bid. Equal to the quote size: a market that holds its order is not bought again until it is sold." },
     { label: "Hold limit", key: "mm.inventory_max_hold_minutes", value: `${mm.inventory_max_hold_minutes} min`,
       help: "Coin held this long (since the market went from nothing to holding) is sold out: no new bid, and its ask follows the best ask even below break-even. Still a maker sale, so it saves crossing the gap and the taker fee." },
@@ -133,7 +133,7 @@ function sections(m: Meta) {
   const provenOn = Number(mm.proven_min_trips) > 0;
   const memory: Row[] = [
     { label: "Memory weight", key: "mm.learning_weight", value: on ? num(mm.learning_weight, 2) : "off",
-      help: <>Every market remembers the average result of its own finished round trips, in % of the Toman bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −0.8%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
+      help: <>Every market remembers the average result of its own finished round trips, in % of the {ccyName()} bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −0.8%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
     { label: "Memory half-life", key: "mm.learning_half_life_hours", value: halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "never forgets",
       help: "The balance of the memory: a round trip counts half as much after this long, a quarter after twice as long. Short = follows the last few trips (and their luck); long = slow to notice that a market changed. A market pushed out by its losses is tried again as they fade." },
     { label: "Proven markets", key: "mm.proven_min_trips", value: provenOn ? `${num(mm.proven_min_trips, 0)} trips` : "off",
@@ -147,29 +147,40 @@ function sections(m: Meta) {
   ];
 
   const edgeHalfLife = Number(mm.adaptive_edge_half_life_hours);
-  const priorTmn = Number(mm.adaptive_edge_prior_orders) * Number(mm.order_size_tmn);
+  const order = Number(mm.order_size_tmn);
+  const priorTmn = Number(mm.adaptive_edge_prior_orders) * order;
+  // typical forced exits, as a share of one order: a sale at market about 0.8%, a stop loss about 2.5%
+  const exitLoss = order * 0.008, stopLoss = order * 0.025;
   const adaptive: Row[] = [
     { label: "Highest edge", key: "mm.adaptive_edge_max_pct", value: adaptiveOn ? pct(mm.adaptive_edge_max_pct, 2, false) : "off",
-      help: <>The edge is not fixed. On each exchange it rises to what would have paid for that exchange&apos;s own recent forced exits: their losses ÷ the Toman its ordinary ask sales brought in. It never goes below the minimum edge ({pct(mm.min_edge_pct, 2, false)}) and never above this. A higher edge means only wider gaps get a bid there: fewer trades, and each win covers more of a loss. At or below the minimum edge = off (the edge stays fixed).</> },
+      help: <>The edge is not fixed. On each exchange it rises to what would have paid for that exchange&apos;s own recent forced exits: their losses ÷ the {ccyName()} its ordinary ask sales brought in. It never goes below the minimum edge ({pct(mm.min_edge_pct, 2, false)}) and never above this. A higher edge means only wider gaps get a bid there: fewer trades, and each win covers more of a loss. At or below the minimum edge = off (the edge stays fixed).</> },
     { label: "Edge half-life", key: "mm.adaptive_edge_half_life_hours", value: edgeHalfLife > 0 ? `${num(mm.adaptive_edge_half_life_hours, 0)} h` : "never fades",
       help: "How fast it reacts and forgets: the losses and the sales both count half as much after this long. With no new forced exits the edge falls back to the minimum." },
     { label: "Prior orders", key: "mm.adaptive_edge_prior_orders", value: num(mm.adaptive_edge_prior_orders, 0),
-      help: <>This many orders of ordinary sales ({toman(priorTmn)} TMN) are always assumed on top, so one small exit changes nothing.{priorTmn > 0 ? <> With {num(mm.adaptive_edge_prior_orders, 0)} and no sales yet: one sale at market (about −40,000) gives {pct(4000000 / priorTmn, 2, false)}, three give {pct(12000000 / priorTmn, 2, false)}, one stop loss (about −125,000) gives {pct(12500000 / priorTmn, 2, false)}.</> : null}</> },
+      help: <>This many orders of ordinary sales ({money(priorTmn)} {ccy()}) are always assumed on top, so one small exit changes nothing.{priorTmn > 0 ? <> With {num(mm.adaptive_edge_prior_orders, 0)} and no sales yet: one sale at market (about −{money(exitLoss)}) gives {pct((exitLoss * 100) / priorTmn, 2, false)}, three give {pct((exitLoss * 300) / priorTmn, 2, false)}, one stop loss (about −{money(stopLoss)}) gives {pct((stopLoss * 100) / priorTmn, 2, false)}.</> : null}</> },
   ];
 
   const capital: Row[] = [
     { label: equalSplit ? "Capital per exchange" : "Starting capital", key: equalSplit ? "paper.capital_per_exchange_tmn" : "paper.starting_capital_tmn",
-      value: toman(equalSplit ? perExchange[0] : p.starting_capital_tmn),
-      help: <>Paper Toman each local exchange starts with. Total: {toman(p.starting_capital_tmn)} TMN.</> },
-    { label: "Quote size", key: "mm.order_size_tmn", value: toman(mm.order_size_tmn),
-      help: "Toman per bid. An ask sells up to this much (all of it when what is held is at most 1.5× this)." },
-    { label: "Smallest buy", key: "mm.min_buy_tmn", value: Number(mm.min_buy_tmn) > 0 ? toman(mm.min_buy_tmn) : "off",
+      value: money(equalSplit ? perExchange[0] : p.starting_capital_tmn),
+      help: <>Paper {ccyName()} each local exchange starts with. Total: {money(p.starting_capital_tmn)} {ccy()}.</> },
+    { label: "Quote size", key: "mm.order_size_tmn", value: money(mm.order_size_tmn),
+      help: `${ccyName()} per bid. An ask sells up to this much (all of it when what is held is at most 1.5× this).` },
+    { label: "Smallest buy", key: "mm.min_buy_tmn", value: Number(mm.min_buy_tmn) > 0 ? money(mm.min_buy_tmn) : "off",
       help: "No buy smaller than this. No bid is placed for less (a top-up of a partly filled order included), and a resting bid is filled by the market's new trades only when they add up to at least this much at or below its price; smaller trades buy nothing. A book that trades through the bid still fills it in full. Selling is never held back by it." },
   ];
 
+  const sim = m.simulation;
+  const others = m.simulations.filter((x) => x.id !== sim.id).map((x) => x.name);
   const markets: Row[] = [
+    { label: "Simulation", key: "SIMULATION (environment)", value: sim.name,
+      help: <>The simulation these pages show: every market here is a coin against {ccyName()}. Each simulation is a program of its own with its own paper money, fills and database{others.length ? <> (the other: {others.join(", ")})</> : null}; nothing is shared or converted between them. Switch with the button beside the title. Defined under <span className="font-mono">simulations</span> in config.yaml, where a simulation can override any value on this page for itself.</> },
+    { label: "Quote currency", key: `simulations.${sim.id}.quote`, value: sim.quote_ccy,
+      help: `Prices, balances, fees and PnL of this simulation are all in ${ccyName()}. The settings whose names end in _tmn are amounts in this currency.` },
+    { label: "First tick delay", key: "tick_offset_seconds", value: m.tick_offset_seconds ? `${m.tick_offset_seconds} s` : "none",
+      help: "This simulation waits this long before its first tick, so its requests to an exchange fall between the other simulation's instead of on top of them (both call from the same address)." },
     { label: "Local exchanges", key: "LOCAL_EXCHANGES (.env)", value: list(m.local_exchanges),
-      help: "Iranian exchanges, quoted in Toman. Each one is run separately; nothing is compared between them." },
+      help: `Iranian exchanges, quoted in ${ccyName()}. Each one is run separately; nothing is compared between them.` },
     { label: "Coins", key: "COINS (.env)", value: list(m.coins),
       help: "Coins watched on every exchange. A coin missing on an exchange is simply skipped there." },
     { label: "Fetch interval", key: "fetch_interval_seconds", value: `${m.fetch_interval_seconds} s`,
@@ -231,7 +242,7 @@ export default function SettingsPage() {
 
       <Section
         title="Local exchanges"
-        description="Fees are placeholders until verified on each exchange (including volume tiers). Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit."
+        description="Fees are placeholders until verified on each exchange (including volume tiers). Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit; the simulations call from the same address and share it, so each has its own budgets."
       >
         <Table>
           <TableHeader>
@@ -260,7 +271,7 @@ export default function SettingsPage() {
               return (
                 <TableRow key={ex}>
                   <TableCell><Ex name={ex} /></TableCell>
-                  <TableCell className="num">{toman(meta.paper.capital_split[ex])}</TableCell>
+                  <TableCell className="num">{money(meta.paper.capital_split[ex])}</TableCell>
                   <TableCell className="num">{cfg ? feePct(cfg.maker_fee) : "—"}</TableCell>
                   <TableCell className="num">{cfg ? feePct(cfg.taker_fee) : "—"}</TableCell>
                   <TableCell className="num">{fr ? pct(fr.round_trip_fee_pct, 2, false) : "—"}</TableCell>

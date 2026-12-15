@@ -6,7 +6,7 @@ import { Ex, PageTitle, Section, Signed, Stat, Waiting } from "@/components/comm
 import { useSquareCount } from "@/components/gap-chart";
 import { apiFetch } from "@/components/live-provider";
 import { bandOf, RatingBar, ScoreMeter } from "@/components/score-meter";
-import { dateTime, duration, num, pct, signClass, time, toman } from "@/lib/format";
+import { ccy, ccyName, dateTime, duration, num, pct, signClass, time, money } from "@/lib/format";
 import type { Performance, Rating, TripStats } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -80,8 +80,8 @@ function TripCells({ s }: { s: TripStats }) {
       <TableCell className="num">{s.count}</TableCell>
       <TableCell className="num">{s.win_rate_pct === null ? "—" : pct(s.win_rate_pct, 0, false)}</TableCell>
       <TableCell className="num">{s.forced}</TableCell>
-      <TableCell className={cn("num font-semibold", signClass(s.result))}>{toman(s.result, { sign: true })}</TableCell>
-      <TableCell className={cn("num", signClass(s.expectancy))}>{toman(s.expectancy, { sign: true })}</TableCell>
+      <TableCell className={cn("num font-semibold", signClass(s.result))}>{money(s.result, { sign: true })}</TableCell>
+      <TableCell className={cn("num", signClass(s.expectancy))}>{money(s.expectancy, { sign: true })}</TableCell>
       <TableCell className="num">{minutes(s.median_minutes)}</TableCell>
     </>
   );
@@ -95,7 +95,7 @@ function TripHead({ first }: { first: string }) {
         <TableHead className="text-right">Round trips</TableHead>
         <TableHead className="text-right" title="Round trips that ended with a gain">Won</TableHead>
         <TableHead className="text-right" title="Round trips ended by the hold limit, the hard limit, the soft stop or the hard stop">Forced</TableHead>
-        <TableHead className="text-right" title="Realized PnL after all fees, Toman">Result</TableHead>
+        <TableHead className="text-right" title={`Realized PnL after all fees, ${ccyName()}`}>Result</TableHead>
         <TableHead className="text-right" title="Result ÷ round trips">Average</TableHead>
         <TableHead className="text-right" title="Median time from the first buy until all is sold">Time</TableHead>
       </TableRow>
@@ -142,20 +142,20 @@ export default function PerformancePage() {
       </Section>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
-        <Stat label="Net PnL (TMN)" value={<Signed value={p.net_pnl}>{toman(p.net_pnl, { sign: true })}</Signed>} sub={`${pct(p.return_pct, 2)} of the capital`} />
-        <Stat label="Per day" value={<Signed value={p.pnl_per_day}>{toman(p.pnl_per_day, { sign: true })}</Signed>} sub={p.return_per_day_pct === null ? "needs 1 hour" : `${pct(p.return_per_day_pct, 2)} a day`} />
-        <Stat label="Max drawdown" value={Number(p.max_drawdown_tmn) > 0 ? `-${toman(p.max_drawdown_tmn)}` : "0"} valueClass={Number(p.max_drawdown_tmn) > 0 ? "text-red-600" : undefined}
+        <Stat label={`Net PnL (${ccy()})`} value={<Signed value={p.net_pnl}>{money(p.net_pnl, { sign: true })}</Signed>} sub={`${pct(p.return_pct, 2)} of the capital`} />
+        <Stat label="Per day" value={<Signed value={p.pnl_per_day}>{money(p.pnl_per_day, { sign: true })}</Signed>} sub={p.return_per_day_pct === null ? "needs 1 hour" : `${pct(p.return_per_day_pct, 2)} a day`} />
+        <Stat label="Max drawdown" value={Number(p.max_drawdown_tmn) > 0 ? `-${money(p.max_drawdown_tmn)}` : "0"} valueClass={Number(p.max_drawdown_tmn) > 0 ? "text-red-600" : undefined}
           sub={<><div>{pct(p.max_drawdown_pct, 2, false)} from the high</div><div>now {pct(p.current_drawdown_pct, 2, false)} under it</div></>} />
         <Stat label="Sharpe ratio" value={ratio(p.sharpe, 1)} valueClass={signClass(p.sharpe)}
           sub={p.sharpe === null ? `needs ${p.needs.hourly_returns} h (${p.hourly_returns} so far)` : `Sortino ${ratio(p.sortino, 1)} · ${p.hourly_returns} h`} />
         <Stat label="Profit factor" value={p.no_losing_round_trips ? "∞" : ratio(p.profit_factor)} valueClass={p.profit_factor === null ? undefined : signClass(Number(p.profit_factor) - 1)}
           sub={p.profit_factor === null && !p.no_losing_round_trips ? `needs ${p.needs.round_trips} round trips` : "gains ÷ losses"} />
         <Stat label="Winning round trips" value={t.win_rate_pct === null ? "—" : pct(t.win_rate_pct, 1, false)} sub={`${t.wins} of ${t.count} · ${p.open_round_trips} open`} />
-        <Stat label="Average win / loss" value={ratio(t.payoff_ratio)} sub={<><div>win {toman(t.avg_win, { sign: true })}</div><div>loss {toman(t.avg_loss, { sign: true })}</div></>} />
-        <Stat label="Per round trip" value={<Signed value={t.expectancy}>{toman(t.expectancy, { sign: true })}</Signed>} sub={`median ${minutes(t.median_minutes)}`} />
-        <Stat label="Fees paid" value={toman(p.fees_paid)} sub={p.fees_share_pct === null ? "nothing earned before fees" : `${pct(p.fees_share_pct, 0, false)} of the PnL before fees`} />
-        <Stat label="Forced exits" value={p.forced_sold_pct === null ? "—" : pct(p.forced_sold_pct, 1, false)} sub={`of the Toman sold · ${t.forced} round trips`} />
-        <Stat label="Traded (TMN)" value={toman(p.turnover_tmn)} sub={p.pnl_per_turnover_bps === null ? "—" : `net ${pct(Number(p.pnl_per_turnover_bps) / 100, 3)} of it`} />
+        <Stat label="Average win / loss" value={ratio(t.payoff_ratio)} sub={<><div>win {money(t.avg_win, { sign: true })}</div><div>loss {money(t.avg_loss, { sign: true })}</div></>} />
+        <Stat label="Per round trip" value={<Signed value={t.expectancy}>{money(t.expectancy, { sign: true })}</Signed>} sub={`median ${minutes(t.median_minutes)}`} />
+        <Stat label="Fees paid" value={money(p.fees_paid)} sub={p.fees_share_pct === null ? "nothing earned before fees" : `${pct(p.fees_share_pct, 0, false)} of the PnL before fees`} />
+        <Stat label="Forced exits" value={p.forced_sold_pct === null ? "—" : pct(p.forced_sold_pct, 1, false)} sub={`of the ${ccyName()} sold · ${t.forced} round trips`} />
+        <Stat label={`Traded (${ccy()})`} value={money(p.turnover_tmn)} sub={p.pnl_per_turnover_bps === null ? "—" : `net ${pct(Number(p.pnl_per_turnover_bps) / 100, 3)} of it`} />
         <Stat label="Winning hours" value={p.positive_hours_pct === null ? "—" : pct(p.positive_hours_pct, 0, false)}
           sub={p.best_hour_pct === null ? "no finished hour yet" : <><div>best {pct(p.best_hour_pct, 3)}</div><div>worst {pct(p.worst_hour_pct, 3)}</div></>} />
       </div>

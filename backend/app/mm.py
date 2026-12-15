@@ -433,7 +433,8 @@ class MarketMaker:
             f = HALF ** (Decimal(str((ts - at).total_seconds())) / 3600 / hl)
             self.edge_loss[ex] = self.edge_loss.get(ex, ZERO) * f
             self.edge_sold[ex] = self.edge_sold.get(ex, ZERO) * f
-            if self.edge_loss[ex] < 1 and self.edge_sold[ex] < 1:       # under one Toman: forgotten
+            unit = self.s.money_unit                                    # one Toman (a tiny amount in USDT)
+            if self.edge_loss[ex] < unit and self.edge_sold[ex] < unit:  # under it: forgotten
                 self.edge_loss[ex] = self.edge_sold[ex] = ZERO
         if at is None or ts > at:
             self.edge_at[ex] = ts
@@ -753,7 +754,7 @@ class MarketMaker:
             elif spend < mm.order_size_tmn / 2 or spend < mm.min_buy_tmn:
                 notes.append("inventory full")
             elif free < cost:
-                notes.append("no free Toman")
+                notes.append(f"no free {self.s.currency}")
             else:
                 m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
                 reserved = cost

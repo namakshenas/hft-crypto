@@ -13,7 +13,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from .base import TMN, BaseAdapter, Quote, Trade, make_trades, now_utc, quote_from_book
+from .base import BaseAdapter, Quote, Trade, make_trades, now_utc, quote_from_book
 
 log = logging.getLogger(__name__)
 BASE = "https://api.bitpin.org"
@@ -26,12 +26,12 @@ class BitpinAdapter(BaseAdapter):
         data = await self.get_json(f"{BASE}/api/v1/mkt/markets/")
         return {
             m["symbol"] for m in data
-            if m.get("quote") == "IRT" and m.get("tradable", True) and not m.get("suspended", False)
+            if m.get("quote") == self.suffix and m.get("tradable", True) and not m.get("suspended", False)
         }
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()
-        native = {c: s for c in symbols if (s := self.resolve(c, lambda x: f"{x}_IRT"))}
+        native = {c: s for c in symbols if (s := self.resolve(c, lambda x: f"{x}_{self.suffix}"))}
         budget = self.request_budget()
         if budget is not None:
             budget = max(0, budget - reserve)
@@ -43,7 +43,7 @@ class BitpinAdapter(BaseAdapter):
                 book = await self.get_json(f"{BASE}/api/v1/mth/orderbook/{native[coin]}/")
             self.mark_fetched(coin)
             return quote_from_book(
-                exchange=self.name, symbol=coin, quote_ccy=TMN,
+                exchange=self.name, symbol=coin, quote_ccy=self.quote_ccy,
                 bids=book.get("bids") or [], asks=book.get("asks") or [],
                 levels=self.settings.mm.depth_levels, ts=now_utc(),
             )
@@ -69,7 +69,7 @@ class BitpinAdapter(BaseAdapter):
         return quotes
 
     async def fetch_trades(self, coin: str) -> list[Trade]:
-        sym = self.native.get(coin) or f"{coin}_IRT"
+        sym = self.native.get(coin) or f"{coin}_{self.suffix}"
         data = await self.get_json(f"{BASE}/api/v1/mth/matches/{sym}/", trades=True)
         rows = []
         for t in data or []:

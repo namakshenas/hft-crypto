@@ -58,6 +58,8 @@ def test_login_flow(client):
     meta = client.get("/api/meta").json()
     assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
+    assert meta["simulation"] == {"id": "tmn", "name": "Toman pairs", "quote_ccy": "TMN", "currency": "Toman"}
+    assert [x["id"] for x in meta["simulations"]] == ["tmn", "usdt"]
     mm, exs = meta["mm"], meta["exchanges"]     # Settings page (real config.yaml)
     assert mm["order_size_tmn"] == "5000000" and mm["depth_levels"] == 20
     assert mm["min_buy_tmn"] == "500000" and mm["learning_weight"] == "0.25"

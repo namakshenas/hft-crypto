@@ -13,6 +13,53 @@ market_status_refresh_seconds: 300
 symbol_fallbacks:
   GRAM: [TON]
 
+# Simulations. Each one runs as its own backend process (SIMULATION=<id> in its environment; the
+# first one below is the default) with its own database (the first: POSTGRES_DB, the others:
+# POSTGRES_DB_<id>), on the pairs of ONE quote currency: <coin>/Toman or <coin>/USDT. They share
+# nothing: no data of one is read by the other, and nothing is converted between currencies.
+# A simulation's block may override any key of this file for itself (paper, mm, exchanges, ...).
+# Amounts (the keys ending in _tmn) are in the simulation's own currency: USDT in the USDT one.
+simulations:
+  tmn:
+    name: Toman pairs
+    quote: TMN
+  usdt:
+    name: USDT pairs
+    quote: USDT
+    # Its ticks start 5 s after the Toman simulation's, so the two don't call an exchange at once.
+    tick_offset_seconds: 5
+    # The same sizes as the Toman simulation at about 291,000 Toman a USDT (15 Dec 2026):
+    # 100M Toman = 343 USDT, one 5M-Toman order = 17 USDT, the 500k minimum buy = 1.7 USDT.
+    paper:
+      capital_per_exchange_tmn: 350
+    mm:
+      order_size_tmn: 17
+      max_inventory_tmn: 17
+      min_buy_tmn: 1.7
+    # Both simulations call the exchanges from the same IP, so this one gets what the Toman
+    # simulation leaves of each limit (its budgets are further down and are not changed):
+    exchanges:
+      nobitex:
+        # trades: 60/minute allowed, the Toman simulation uses 36; 36 + 12 = 80%.
+        trade_requests_per_minute: 12
+        max_quoted_markets: 1
+      wallex:
+        # 600/minute allowed; the Toman simulation uses about 72, this one about 48.
+        trade_requests_per_minute: 36
+      bitpin:
+        # Not in the default LOCAL_EXCHANGES. About 60/minute allowed and the Toman simulation
+        # uses 48, so nothing is left: with this budget Bitpin's USDT books are almost never
+        # fresh and it is not quoted here. To trade Bitpin in USDT, move budget over from above.
+        max_requests_per_minute: 6
+        trade_requests_per_minute: 6
+      tabdeal:
+        # No limit stated: this one is capped at 72 requests a minute for books, trades and price
+        # history together (the Toman simulation makes about 114). Books not fetched in a tick
+        # are fetched in the next one.
+        max_requests_per_minute: 72
+        trade_requests_per_minute: 18
+        max_quoted_markets: 2
+
 paper:
   # Starting capital of EACH local exchange (total = this x the number of LOCAL_EXCHANGES).
   # Set to 0 to use starting_capital_tmn + capital_split below instead.
@@ -25,7 +72,8 @@ paper:
 # Market making (paper). Every market is ONE coin on ONE exchange, on its own: only that
 # exchange's own order book and its own recent trades are used. No other exchange, no fair
 # price, no comparison between exchanges. Spot only (no leverage, no short): it starts with
-# Toman, buys with a resting bid and sells what it holds with a resting ask.
+# its own currency (Toman, or USDT in the USDT simulation), buys with a resting bid and sells what
+# it holds with a resting ask.
 # See backend/app/mm.py.
 mm:
   # Toman per quote (each bid / ask).

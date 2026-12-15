@@ -1,5 +1,5 @@
-# Production: db + backend + frontend. Only the frontend is published (port 80);
-# it proxies /api to the backend on the internal network.
+# Production: db + one backend per simulation + frontend. Only the frontend is published
+# (port 80); it proxies /api to the backend of the simulation the visitor chose.
 
 # Rotate container logs (Docker keeps them forever by default and they would fill the disk).
 x-logging: &logging
@@ -23,15 +23,17 @@ services:
       timeout: 5s
       retries: 30
 
-  backend:
+  # The first simulation (Toman pairs): the database POSTGRES_DB, as always.
+  backend: &backend
     build: ./backend
     restart: unless-stopped
     logging: *logging
     env_file: .env
-    environment:
+    environment: &backend-env
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       DATABASE_URL: ""
+      SIMULATION: tmn
     depends_on:
       db:
         condition: service_healthy
@@ -42,12 +44,21 @@ services:
       start_period: 30s
       retries: 5
 
+  # The second simulation (USDT pairs): the same program and rules, its own database
+  # (POSTGRES_DB + "_usdt", created at its first start). It never touches the first one's data.
+  backend-usdt:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      SIMULATION: usdt
+
   frontend:
     build: ./frontend
     restart: unless-stopped
     logging: *logging
     environment:
       BACKEND_URL: http://backend:8000
+      BACKEND_URL_USDT: http://backend-usdt:8000
       SESSION_SECRET: ${SESSION_SECRET}
       PORT: "3000"
     ports:

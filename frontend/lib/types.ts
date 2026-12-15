@@ -2,6 +2,9 @@
 export type Dec = string;
 
 export interface Meta {
+  simulation: { id: string; name: string; quote_ccy: string; currency: string };   // the one this data is from
+  simulations: { id: string; name: string; quote: string }[];                      // all of them, the first is the default
+  tick_offset_seconds: number;
   local_exchanges: string[];
   coins: string[];
   fetch_interval_seconds: number;
@@ -85,7 +88,7 @@ export interface MarketRow {
   buyer_share_pct: Dec | null;  // % of its own trades started by a buyer (null: too few to tell)
   move_pct: Dec | null;         // its price's typical change from one minute to the next, % (null: not measured)
   move_at: string | null;
-  learned_pct: Dec;             // memory: average result of its own round trips, % of the Toman bought
+  learned_pct: Dec;             // memory: average result of its own round trips, % of the money bought
   learned_trips: Dec;           // round trips in that memory (older ones count less)
   exit_drop_pct: Dec | null;    // selling one order into the bids now: % below our bid (depth check)
   off: boolean;                 // proven markets: switched off by its own record (no new bid)

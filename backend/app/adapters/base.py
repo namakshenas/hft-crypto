@@ -23,7 +23,7 @@ TMN = "TMN"
 class Quote:
     exchange: str
     symbol: str          # canonical coin from .env (e.g. GRAM)
-    quote_ccy: str       # TMN (every market is a Toman market)
+    quote_ccy: str       # TMN, or USDT in the USDT simulation
     bid: Decimal         # best bid (we sell here)
     ask: Decimal         # best ask (we buy here)
     bid_qty: Decimal | None   # quantity at the best bid
@@ -43,7 +43,7 @@ class Quote:
 
 @dataclass(frozen=True)
 class Trade:
-    """One trade from an exchange's public recent-trades list, in Toman."""
+    """One trade from an exchange's public recent-trades list, in the market's quote currency."""
     exchange: str
     symbol: str
     price: Decimal
@@ -161,12 +161,16 @@ class BaseAdapter:
     where the exchange has it, the market's 1-minute price history (`fetch_closes`)."""
 
     quote_ccy: str = TMN
+    toman_suffix: str = "IRT"     # how the exchange writes Toman in a symbol (Wallex: TMN)
     has_history: bool = False     # the adapter implements fetch_closes
 
     def __init__(self, name: str, settings: Settings, client: httpx.AsyncClient):
         self.name = name
         self.settings = settings
         self.client = client
+        # The simulation's quote currency: every market of this process is <coin>/<quote_ccy>.
+        self.quote_ccy = settings.quote_ccy
+        self.suffix = self.toman_suffix if self.quote_ccy == TMN else self.quote_ccy
         self._status_loaded_at = 0.0
         # Exchange-native symbols that are listed / tradable. None = unknown (try everything).
         self.tradable: set[str] | None = None

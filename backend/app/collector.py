@@ -156,6 +156,10 @@ class Collector:
 
     async def _run(self) -> None:
         interval = self.s.fetch_interval_seconds
+        # A second simulation starts its ticks later, so the two processes' requests to the same
+        # exchanges fall between each other instead of on top of each other.
+        if self.s.tick_offset_seconds > 0:
+            await asyncio.sleep(self.s.tick_offset_seconds)
         while True:
             started = time.monotonic()
             try:
@@ -169,7 +173,9 @@ class Collector:
     async def _fetch_books(self, adapter: BaseAdapter) -> list[Quote]:
         h = self.health[adapter.name]
         priority = self.engine.priority_symbols(adapter.name)
-        reserve = min(adapter.trade_budget(), len(priority) + 1)   # leave room for their trades calls
+        # leave room for their trades calls and the tick's price-history call (only an adapter
+        # with an overall request cap uses this: Bitpin, and Tabdeal in the USDT simulation)
+        reserve = min(adapter.trade_budget(), len(priority) + 1) + adapter.history_budget()
         t0 = time.monotonic()
         h["last_attempt"] = now_utc()
         try:

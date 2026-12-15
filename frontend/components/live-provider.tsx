@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { Fill, Meta, Snapshot } from "@/lib/types";
-import { price, titleCase, toman } from "@/lib/format";
+import { ccy, price, setCurrency, titleCase, money } from "@/lib/format";
 
 type Conn = "connecting" | "live" | "reconnecting";
 
@@ -36,6 +36,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     toLogin();
     throw new Error("Not authenticated");
   }
+  if (res.status === 409) {     // the chosen simulation is not run by this server: choose again
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.assign("/select");
+    throw new Error("Unknown simulation");
+  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
 }
@@ -43,8 +48,8 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 function fillToast(f: Fill) {
   const what = `${f.side === "buy" ? "Bought" : "Sold"} ${f.symbol} on ${titleCase(f.exchange)}`;
   const how = f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")}, ${f.liquidity === "maker" ? "by our ask" : "at market"}`;
-  const description = `${toman(f.notional_tmn)} TMN at ${price(f.price)} (${how})` +
-    (f.side === "sell" ? ` · PnL ${toman(f.realized_tmn, { sign: true })} TMN` : "");
+  const description = `${money(f.notional_tmn)} ${ccy()} at ${price(f.price)} (${how})` +
+    (f.side === "sell" ? ` · PnL ${money(f.realized_tmn, { sign: true })} ${ccy()}` : "");
   if (f.side === "buy") toast.info(what, { description });
   else if (Number(f.realized_tmn) >= 0) toast.success(what, { description });
   else toast.error(what, { description });
@@ -67,7 +72,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       source.addEventListener("open", () => {
         setConn("live");
         // also after a reconnect: a restarted backend may run with other settings
-        apiFetch<Meta>("/api/meta").then(setMeta).catch(() => {});
+        apiFetch<Meta>("/api/meta").then((m) => {
+          setCurrency(m.simulation?.quote_ccy);     // before any page formats an amount
+          setMeta(m);
+        }).catch(() => {});
       });
       source.addEventListener("clock", (e) => {
         const server = new Date(JSON.parse((e as MessageEvent).data).now).getTime();

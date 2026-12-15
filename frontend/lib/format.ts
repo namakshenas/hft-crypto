@@ -1,4 +1,4 @@
-// All Toman formatting happens here (the backend sends raw decimals).
+// All money formatting happens here (the backend sends raw decimals).
 type V = string | number | null | undefined;
 
 const n = (v: V): number | null => {
@@ -7,24 +7,49 @@ const n = (v: V): number | null => {
   return Number.isFinite(x) ? x : null;
 };
 
-export function toman(v: V, opts: { decimals?: number; sign?: boolean } = {}): string {
+/** The currency of the simulation on screen: TMN (Toman) or USDT. The live provider sets it from
+ *  the backend's settings before any page shows a number; a page that shows several simulations
+ *  (the picker) passes `ccy` itself. */
+let current = "TMN";
+const USDT_DECIMALS = 3;   // one order is about 17 USDT: a fee is 0.034, a small win 0.017
+
+export function setCurrency(code: string | null | undefined) {
+  current = code || "TMN";
+}
+
+/** The currency code, for labels like "Equity (USDT)". */
+export const ccy = () => current;
+
+/** The currency as written in a sentence: Toman, USDT. */
+export const ccyName = (code: string = current) => (code === "TMN" ? "Toman" : code);
+
+function fmt(x: number, decimals: number, sign?: boolean): string {
+  const s = Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  const neg = x < 0 && Number(s.replace(/,/g, "")) !== 0;
+  return `${neg ? "-" : sign && x > 0 ? "+" : ""}${s}`;
+}
+
+/** An amount of money in the simulation's currency. Toman: whole numbers with thousands
+ *  separators (small values keep 2 or 4 decimals); USDT: always three decimals. */
+export function money(v: V, opts: { decimals?: number; sign?: boolean; ccy?: string } = {}): string {
   const x = n(v);
   if (x === null) return "—";
   const abs = Math.abs(x);
-  const decimals = opts.decimals ?? (abs >= 100 || abs === 0 ? 0 : abs >= 1 ? 2 : 4);
-  const s = abs.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
-  const neg = x < 0 && Number(s.replace(/,/g, "")) !== 0;
-  return `${neg ? "-" : opts.sign && x > 0 ? "+" : ""}${s}`;
+  const toman = (opts.ccy ?? current) === "TMN";
+  const decimals = opts.decimals ?? (toman ? (abs >= 100 || abs === 0 ? 0 : abs >= 1 ? 2 : 4) : USDT_DECIMALS);
+  return fmt(x, decimals, opts.sign);
 }
 
-/** A price in Toman: like toman(), but it keeps the decimals the price really has (up to 2), so a
- *  0.1-Toman step (Nobitex quotes in Rial) stays visible: 14,894.1 is not shown as 14,894. */
+/** A price: it keeps the decimals the price really has. Toman: up to 2, so a 0.1-Toman step
+ *  (Nobitex quotes in Rial) stays visible: 14,894.1 is not shown as 14,894. USDT: 2 to 8
+ *  (45,380.50, 0.13456). */
 export function price(v: V): string {
   const x = n(v);
   if (x === null) return "—";
-  if (Math.abs(x) < 100) return toman(x);
   const frac = String(v).split(".")[1]?.replace(/0+$/, "").length ?? 0;
-  return toman(x, { decimals: Math.min(frac, 2) });
+  if (current !== "TMN") return fmt(x, Math.min(Math.max(frac, 2), 8));
+  if (Math.abs(x) < 100) return money(x);
+  return money(x, { decimals: Math.min(frac, 2) });
 }
 
 export function pct(v: V, decimals = 2, sign = true): string {

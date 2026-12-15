@@ -8,7 +8,7 @@ import { Ex, PageTitle, Section, Signed, StaleBadge, Stat, Waiting } from "@/com
 import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
 import { apiFetch, toLogin, useLive } from "@/components/live-provider";
-import { dateTime, duration, num, pct, price, qty, signClass, toman } from "@/lib/format";
+import { ccy, ccyName, dateTime, duration, num, pct, price, qty, signClass, money } from "@/lib/format";
 import type { Fill, InventoryRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -27,7 +27,7 @@ function SideBadge({ side }: { side: Fill["side"] }) {
 }
 
 function InventoryTable({ rows, maxHold }: { rows: InventoryRow[]; maxHold: number }) {
-  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No coin held. Only Toman.</div>;
+  if (!rows.length) return <div className="py-6 text-center text-sm text-muted-foreground">No coin held. Only {ccyName()}.</div>;
   return (
     <Table>
       <TableHeader>
@@ -51,9 +51,9 @@ function InventoryTable({ rows, maxHold }: { rows: InventoryRow[]; maxHold: numb
               <div>{price(r.avg_price)}</div>
               <div className="text-muted-foreground">{price(r.mark_price)} {r.stale ? <StaleBadge /> : null}</div>
             </TableCell>
-            <TableCell className="num">{toman(r.cost)}</TableCell>
+            <TableCell className="num">{money(r.cost)}</TableCell>
             <TableCell className={cn("num leading-tight font-semibold", signClass(r.unrealized))}>
-              <div>{toman(r.unrealized, { sign: true })}</div>
+              <div>{money(r.unrealized, { sign: true })}</div>
               <div className="text-[11px] opacity-80">{pct(r.unrealized_pct)}</div>
             </TableCell>
             <TableCell className="num">{price(r.ask)}</TableCell>
@@ -78,7 +78,7 @@ function FillsTable({ rows }: { rows: Fill[] }) {
           <TableHead>Side</TableHead>
           <TableHead className="text-right">Price</TableHead>
           <TableHead className="text-right">Quantity</TableHead>
-          <TableHead className="text-right">Toman</TableHead>
+          <TableHead className="text-right">{ccyName()}</TableHead>
           <TableHead className="text-right">Fee</TableHead>
           <TableHead>How</TableHead>
           <TableHead className="text-right" title="Sells: proceeds − cost − this fee − the buy fees of what was sold">Realized PnL</TableHead>
@@ -94,17 +94,17 @@ function FillsTable({ rows }: { rows: Fill[] }) {
             <TableCell><SideBadge side={f.side} /></TableCell>
             <TableCell className="num">{price(f.price)}</TableCell>
             <TableCell className="num">{qty(f.qty)}</TableCell>
-            <TableCell className="num">{toman(f.notional_tmn)}</TableCell>
-            <TableCell className="num text-muted-foreground">{toman(f.fee_tmn)}</TableCell>
+            <TableCell className="num">{money(f.notional_tmn)}</TableCell>
+            <TableCell className="num text-muted-foreground">{money(f.fee_tmn)}</TableCell>
             <TableCell>
               <Badge variant="outline" className={REASON_STYLE[f.reason]}>
                 {f.reason === "quote" ? "maker" : `${f.reason.replace(/_/g, " ")} · ${f.liquidity}`}
               </Badge>
             </TableCell>
             <TableCell className={cn("num font-semibold", f.side === "sell" ? signClass(f.realized_tmn) : "text-muted-foreground")}>
-              {f.side === "sell" ? toman(f.realized_tmn, { sign: true }) : "—"}
+              {f.side === "sell" ? money(f.realized_tmn, { sign: true }) : "—"}
             </TableCell>
-            <TableCell className="num text-muted-foreground">{Number(f.inv_qty_after) > 0 ? toman(f.inv_cost_after) : "0"}</TableCell>
+            <TableCell className="num text-muted-foreground">{Number(f.inv_qty_after) > 0 ? money(f.inv_cost_after) : "0"}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -121,6 +121,8 @@ function ResetButton() {
     return () => clearTimeout(t);
   }, [armed]);
 
+  // Only the simulation on screen is reset (each has its own database); say which one.
+  const name = useLive().meta?.simulation.name ?? "this simulation";
   async function reset() {
     setBusy(true);
     try {
@@ -129,7 +131,7 @@ function ResetButton() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirm: "RESET" }),
       });
-      toast.success("Simulation reset", { description: "All paper fills deleted. Back to starting capital." });
+      toast.success(`${name} reset`, { description: "All its paper fills deleted. Back to starting capital." });
     } catch (e) {
       toast.error("Reset failed", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -147,7 +149,7 @@ function ResetButton() {
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-xs text-muted-foreground">Delete all fills and history?</span>
+      <span className="text-xs text-muted-foreground">Delete all fills and history of {name}?</span>
       <Button variant="destructive" size="sm" onClick={reset} disabled={busy}>
         {busy ? "Resetting…" : "Confirm reset"}
       </Button>
@@ -201,8 +203,8 @@ export default function PortfolioPage() {
       <PageTitle
         title="Paper portfolio"
         info={<>
-          Paper money only. Spot market making, each coin on each exchange on its own: {toman(mm.order_size_tmn)} TMN per quote, up to{" "}
-          {toman(mm.max_inventory_tmn)} TMN of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; so is coin
+          Paper money only. Spot market making, each coin on each exchange on its own: {money(mm.order_size_tmn)} {ccy()} per quote, up to{" "}
+          {money(mm.max_inventory_tmn)} {ccy()} of coin per market. Coin held over {mm.inventory_max_hold_minutes} min is sold by its ask even at a loss; so is coin
           at a {num(mm.stop_loss_pct, 1)}% loss{Number(mm.hard_stop_loss_pct) > Number(mm.stop_loss_pct) ? " (the soft stop)" : ""}. It is sold at
           market after {mm.inventory_hard_exit_minutes} min or at a {num(mm.hard_stop_loss_pct, 1)}% loss{mm.stop_loss_confirm_ticks > 1 ? <> (a loss counts once it is seen on {mm.stop_loss_confirm_ticks} ticks in a row)</> : null}
           {mm.reentry_cooldown_minutes ? <>. After a forced exit that market gets no new bid for {mm.reentry_cooldown_minutes} min</> : null}.
@@ -212,12 +214,12 @@ export default function PortfolioPage() {
       </PageTitle>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
-        <Stat label="Equity (TMN)" value={toman(t.equity)} sub={pct(ret)} valueClass={signClass(ret)} />
-        <Stat label="Realized PnL" value={<Signed value={t.realized_pnl}>{toman(t.realized_pnl, { sign: true })}</Signed>} sub="after all fees" />
-        <Stat label="Unrealized PnL" value={<Signed value={t.unrealized_pnl}>{toman(t.unrealized_pnl, { sign: true })}</Signed>} sub="if sold at market now" />
-        <Stat label="Fees paid" value={toman(t.fees_paid)} sub={t.maker_share_pct === null ? "—" : `${pct(t.maker_share_pct, 0, false)} maker fills`} />
-        <Stat label="Coin held (cost)" value={toman(t.inventory_cost)} sub={`worth ${toman(t.inventory_value)}`} />
-        <Stat label="Toman" value={toman(t.cash)} sub={`${t.quoting} markets quoting`} />
+        <Stat label={`Equity (${ccy()})`} value={money(t.equity)} sub={pct(ret)} valueClass={signClass(ret)} />
+        <Stat label="Realized PnL" value={<Signed value={t.realized_pnl}>{money(t.realized_pnl, { sign: true })}</Signed>} sub="after all fees" />
+        <Stat label="Unrealized PnL" value={<Signed value={t.unrealized_pnl}>{money(t.unrealized_pnl, { sign: true })}</Signed>} sub="if sold at market now" />
+        <Stat label="Fees paid" value={money(t.fees_paid)} sub={t.maker_share_pct === null ? "—" : `${pct(t.maker_share_pct, 0, false)} maker fills`} />
+        <Stat label="Coin held (cost)" value={money(t.inventory_cost)} sub={`worth ${money(t.inventory_value)}`} />
+        <Stat label={ccyName()} value={money(t.cash)} sub={`${t.quoting} markets quoting`} />
         <Stat label="Winning sells" value={t.win_rate_pct === null ? "—" : pct(t.win_rate_pct, 1, false)} sub={`${t.sells} sells`} />
         <Stat label="Fills / day" value={t.fills_per_day === null ? "—" : num(t.fills_per_day, 1)} sub={`${t.fills} fills`} />
       </div>
@@ -226,13 +228,13 @@ export default function PortfolioPage() {
         <InventoryTable rows={inventory} maxHold={mm.inventory_max_hold_minutes} />
       </Section>
 
-      <Section title="Balances per exchange" description="Each exchange starts with its own Toman. Equity = Toman + coin held at what it would sell for now.">
+      <Section title="Balances per exchange" description={`Each exchange starts with its own ${ccyName()}. Equity = ${ccyName()} + coin held at what it would sell for now.`}>
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Exchange</TableHead>
               <TableHead className="text-right">Allocation</TableHead>
-              <TableHead className="text-right">Toman</TableHead>
+              <TableHead className="text-right">{ccyName()}</TableHead>
               <TableHead className="text-right">Coin held (cost)</TableHead>
               <TableHead className="text-right">Equity</TableHead>
               <TableHead className="text-right">Realized</TableHead>
@@ -244,12 +246,12 @@ export default function PortfolioPage() {
             {Object.entries(exchanges).map(([ex, b]) => (
               <TableRow key={ex}>
                 <TableCell><Ex name={ex} /></TableCell>
-                <TableCell className="num text-muted-foreground">{toman(b.allocation)}</TableCell>
-                <TableCell className="num">{toman(b.cash)}</TableCell>
-                <TableCell className="num">{toman(b.inventory_cost)}</TableCell>
-                <TableCell className="num font-medium">{toman(b.equity)}</TableCell>
-                <TableCell className={cn("num", signClass(b.realized))}>{toman(b.realized, { sign: true })}</TableCell>
-                <TableCell className="num text-muted-foreground">{toman(b.fees)}</TableCell>
+                <TableCell className="num text-muted-foreground">{money(b.allocation)}</TableCell>
+                <TableCell className="num">{money(b.cash)}</TableCell>
+                <TableCell className="num">{money(b.inventory_cost)}</TableCell>
+                <TableCell className="num font-medium">{money(b.equity)}</TableCell>
+                <TableCell className={cn("num", signClass(b.realized))}>{money(b.realized, { sign: true })}</TableCell>
+                <TableCell className="num text-muted-foreground">{money(b.fees)}</TableCell>
                 <TableCell className="num">{b.fills}</TableCell>
               </TableRow>
             ))}

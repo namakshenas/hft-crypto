@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 
 from app.config import load_settings, merge, simulation_database_url
 from app.export import fills_filename, fills_xlsx
+from app.adapters.base import OrderRule
 from app.mm import MarketMaker, MemoryStore
 
 from .conftest import T0
@@ -19,7 +20,7 @@ from .test_adapters import adapter_with
 @pytest.fixture
 def usdt(settings):
     return replace(settings, simulation="usdt", simulation_name="USDT pairs", quote_ccy="USDT",
-                   mm=replace(settings.mm, order_size_tmn=D("17"), max_inventory_tmn=D("17"), min_buy_tmn=D("10")))
+                   mm=replace(settings.mm, order_size_tmn=D("20"), max_inventory_tmn=D("20"), min_buy_tmn=D("10")))
 
 
 # ---------------------------------------------------------------- settings
@@ -46,7 +47,7 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     monkeypatch.setenv("SIMULATION", "usdt")
     s = load_settings()
     assert (s.simulation, s.simulation_name, s.quote_ccy, s.currency) == ("usdt", "USDT pairs", "USDT", "USDT")
-    assert s.mm.order_size_tmn == D("17") and s.mm.max_inventory_tmn == D("17") and s.mm.min_buy_tmn == D("10")
+    assert s.mm.order_size_tmn == D("20") and s.mm.max_inventory_tmn == D("20") and s.mm.min_buy_tmn == D("10")
     assert s.capital_for("wallex") == D("300")
     assert s.database_url == first.database_url + "_usdt"
     assert s.tick_offset_seconds == 5
@@ -164,8 +165,9 @@ async def test_tabdeal_fetches_every_book_without_a_cap_and_rotates_under_one(se
 # ---------------------------------------------------------------- engine and export
 
 def test_small_usdt_amounts_are_not_forgotten(settings, usdt):
-    """The adaptive edge drops amounts "under one Toman". In USDT a whole stop loss is under 1."""
-    assert settings.money_unit == 1 and usdt.money_unit == D("17") / D("5000000")
+    """The adaptive edge drops amounts under a five-millionth of one order, in the simulation's
+    own currency: 0.4 is nothing beside a 5,000,000 order and a whole stop loss beside a 20 one."""
+    assert settings.money_unit == 1 and usdt.money_unit == D("20") / D("5000000")
     for s, kept in ((usdt, True), (settings, False)):
         e = MarketMaker(replace(s, mm=replace(s.mm, adaptive_edge_max_pct=D("0.3"), adaptive_edge_half_life_hours=D("2"))),
                         MemoryStore(), ["nobitex"])
@@ -185,3 +187,80 @@ def test_usdt_export_keeps_decimals_and_names_the_currency():
     assert fills_filename(T0, 210, "usdt") == "fills-usdt-2026-01-01-1530.xlsx"
     ws = load_workbook(BytesIO(fills_xlsx([row], 210)))["Fills"]         # the Toman export: as before
     assert ws["F1"].value == "Price (TMN)" and ws["H1"].value == "Toman" and ws["H2"].number_format == "#,##0"
+
+
+# ---------------------------------------------------------------- the exchanges' own order rules
+
+NOBITEX_OPTIONS = {"nobitex": {"minOrders": {"rls": "500000", "usdt": "0.5"},
+                               "amountPrecisions": {"GRAMIRT": "0.001", "GRAMUSDT": "0.001", "BTCIRT": "0.000001"}}}
+WALLEX_MARKETS = {"result": {"symbols": {
+    "GRAMTMN": {"quoteAsset": "TMN", "stepSize": 2, "minQty": 0.01, "minNotional": 50000},
+    "GRAMUSDT": {"quoteAsset": "USDT", "stepSize": 2, "minQty": 0.01, "minNotional": 1},
+    "DOGEUSDT": {"quoteAsset": "USDT", "stepSize": 1, "minQty": 0.1, "minNotional": 1}}}}
+TABDEAL_INFO = [
+    {"symbol": "GRAMIRT", "quoteAsset": "IRT", "status": "TRADING", "filters": [
+        {"filterType": "LOT_SIZE", "minQty": "0.00001000", "stepSize": "0.01000000"},
+        {"filterType": "MIN_NOTIONAL", "minNotional": "50000.0000000000000000"}]},
+    {"symbol": "GRAMUSDT", "quoteAsset": "USDT", "status": "TRADING", "filters": [
+        {"filterType": "LOT_SIZE", "minQty": "0.00001000", "stepSize": "0.00001000"},
+        {"filterType": "MIN_NOTIONAL", "minNotional": "1.0000000000000000"}]}]
+
+
+async def test_each_exchanges_order_rules_in_the_simulations_own_currency(settings, usdt):
+    """Quantity step and smallest order come from the exchange itself, for the markets of the
+    simulation's own quote currency. Nobitex states its Toman minimum in Rial: divided by 10."""
+    want = {
+        ("Nobitex", "tmn"): OrderRule(D("0.001"), D("50000")), ("Nobitex", "usdt"): OrderRule(D("0.001"), D("0.5")),
+        ("Wallex", "tmn"): OrderRule(D("0.01"), D("50000")), ("Wallex", "usdt"): OrderRule(D("0.01"), D("1")),
+        ("Tabdeal", "tmn"): OrderRule(D("0.01"), D("50000")), ("Tabdeal", "usdt"): OrderRule(D("0.00001"), D("1")),
+    }
+    payloads = {"Nobitex": NOBITEX_OPTIONS, "Wallex": WALLEX_MARKETS, "Tabdeal": TABDEAL_INFO}
+    for (name, sim), rule in want.items():
+        a, urls, client = adapter_with(name, usdt if sim == "usdt" else settings, payloads[name])
+        assert a.has_rules and a.rule("GRAM") is None           # nothing known before the first load
+        await a.maybe_refresh_rules()
+        assert a.rule("GRAM") == rule, (name, sim)
+        assert a.rules_error is None and len(urls) == 1
+        await a.maybe_refresh_rules()                           # known: not asked again within the hour
+        assert len(urls) == 1
+        # only this simulation's markets: the other currency's are not read
+        assert all(sym.endswith(a.suffix) for sym in a.rules), (name, sim)
+        await client.aclose()
+
+
+async def test_order_rules_that_do_not_load_keep_the_old_ones_and_are_retried(settings):
+    a, urls, client = adapter_with("Wallex", settings, {"result": {"symbols": {}}})
+    await a.maybe_refresh_rules()
+    assert a.rules == {} and "no order rules" in a.rules_error
+    a.rules = {"GRAMTMN": OrderRule(D("0.01"), D("50000"))}     # what an earlier load found
+    a._rules_loaded_at = 0.0
+    await a.maybe_refresh_rules()
+    assert a.rule("GRAM") == OrderRule(D("0.01"), D("50000")) and a.rules_error
+    await a.maybe_refresh_rules()                               # tried again in a minute, not at once
+    assert len(urls) == 2
+    await client.aclose()
+
+
+def test_the_usdt_simulation_states_every_amount_and_fee_itself():
+    """An independent simulation: none of its money amounts or fees is inherited from the values
+    the first simulation uses."""
+    import yaml
+    from app.config import BACKEND_DIR
+    block = yaml.safe_load((BACKEND_DIR / "config.yaml").read_text())["simulations"]["usdt"]
+    assert block["paper"]["capital_per_exchange_tmn"] == 300
+    assert {"order_size_tmn", "max_inventory_tmn", "min_buy_tmn"} <= set(block["mm"])
+    for ex in ("nobitex", "wallex", "tabdeal"):
+        assert set(block["exchanges"][ex]["fees"]) == {"maker", "taker"}, ex
+
+
+def test_the_two_simulations_tick_half_an_interval_apart_whenever_they_started(settings, usdt):
+    """Both call the same exchanges from one IP. Their ticks sit on the clock (:00, :10 ... and
+    :05, :15 ...), not on the moment each process happened to start."""
+    from app.collector import Collector
+    first, second = Collector(replace(settings, fetch_interval_seconds=10.0), None, None), \
+        Collector(replace(usdt, fetch_interval_seconds=10.0, tick_offset_seconds=5.0), None, None)
+    for now in (1_800_000_000.0, 1_800_000_003.2, 1_800_000_007.9, 1_800_000_009.99):
+        a, b = now + first.until_next_tick(now), now + second.until_next_tick(now)
+        assert a % 10 == pytest.approx(0, abs=1e-6) or a % 10 == pytest.approx(10, abs=1e-6)
+        assert b % 10 == pytest.approx(5, abs=1e-6)
+        assert 0 < first.until_next_tick(now) <= 10 and 0 < second.until_next_tick(now) <= 10

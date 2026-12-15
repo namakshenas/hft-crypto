@@ -11,7 +11,7 @@ const n = (v: V): number | null => {
  *  the backend's settings before any page shows a number; a page that shows several simulations
  *  (the picker) passes `ccy` itself. */
 let current = "TMN";
-const USDT_DECIMALS = 3;   // one order is about 17 USDT: a fee is 0.034, a small win 0.017
+const USDT_DECIMALS = 3;   // one order is 20 USDT: a fee is 0.020, a small win 0.020
 
 export function setCurrency(code: string | null | undefined) {
   current = code || "TMN";

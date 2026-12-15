@@ -156,13 +156,39 @@ def clean_closes(rows: Iterable[tuple[Any, Any]]) -> list[tuple[int, Decimal]]:
     return out
 
 
+@dataclass(frozen=True)
+class OrderRule:
+    """What the exchange itself accepts as an order in one market (from its public market rules)."""
+    qty_step: Decimal | None      # quantities are multiples of this much coin (0.01 GRAM)
+    min_order: Decimal | None     # smallest order, buy or sell, in the market's quote currency
+
+
+def step_from_decimals(decimals: Any) -> Decimal | None:
+    """A quantity step given as a number of decimals (Wallex: 2 -> 0.01)."""
+    d = to_dec(decimals)
+    if d is None or d < 0 or d != d.to_integral_value() or d > 18:
+        return None
+    return Decimal(1).scaleb(-int(d))
+
+
+def positive(value: Any) -> Decimal | None:
+    d = to_dec(value)
+    return d if d is not None and d > 0 else None
+
+
+# The exchanges' order rules change rarely: read them again this often.
+RULES_REFRESH_SECONDS = 3600.0
+
+
 class BaseAdapter:
     """One adapter per local exchange: order books (`fetch`), recent trades (`fetch_trades`) and,
-    where the exchange has it, the market's 1-minute price history (`fetch_closes`)."""
+    where the exchange has it, the market's 1-minute price history (`fetch_closes`) and its
+    order rules (`load_rules`: quantity step and smallest order)."""
 
     quote_ccy: str = TMN
     toman_suffix: str = "IRT"     # how the exchange writes Toman in a symbol (Wallex: TMN)
     has_history: bool = False     # the adapter implements fetch_closes
+    has_rules: bool = False       # the adapter implements load_rules
 
     def __init__(self, name: str, settings: Settings, client: httpx.AsyncClient):
         self.name = name
@@ -186,6 +212,52 @@ class BaseAdapter:
         self._recent_history_requests: deque[float] = deque()
         self._last_fetched: dict[str, float] = {}         # coin -> monotonic time of its last good book
         self.native: dict[str, str] = {}                  # coin -> native symbol last resolved
+        self.rules: dict[str, OrderRule] = {}             # native symbol -> the exchange's order rule
+        self._rules_loaded_at = 0.0
+        self.rules_error: str | None = None
+
+    async def maybe_refresh_rules(self) -> None:
+        """Read the exchange's order rules at the start and every RULES_REFRESH_SECONDS after.
+        Best effort: on a failure the rules already known are kept and it is tried again in a
+        minute (with none known yet, the engine places no bid on this exchange). Called by the
+        collector between ticks, never inside a book fetch: a slow answer must not cost a tick."""
+        if not self.has_rules:
+            return
+        if self._rules_loaded_at and time.monotonic() - self._rules_loaded_at < RULES_REFRESH_SECONDS:
+            return
+        try:
+            rules = await self.load_rules()
+            if not rules:
+                raise ValueError("no order rules in the answer")
+            self.rules, self.rules_error = rules, None
+            self._rules_loaded_at = time.monotonic()
+        except Exception as exc:
+            self.rules_failed(f"{type(exc).__name__}: {exc}")
+
+    def rules_failed(self, msg: str) -> None:
+        self.rules_error = msg[:200]
+        log.warning("%s: order rules not loaded: %s", self.name, self.rules_error)
+        self._rules_loaded_at = time.monotonic() - RULES_REFRESH_SECONDS + 60
+
+    async def load_rules(self) -> dict[str, OrderRule]:
+        """Native symbol -> OrderRule, for the markets of this simulation's quote currency."""
+        return {}
+
+    def rule(self, coin: str) -> OrderRule | None:
+        """The order rule of `coin`'s market: by the symbol its book was found under, else by the
+        first of its names the rules list (before the first book, at startup)."""
+        sym = self.native.get(coin)
+        if sym is not None:
+            return self.rules.get(sym)
+        for cand in self.settings.symbol_candidates(self.name, coin):
+            r = self.rules.get(self.symbol_of(cand))
+            if r is not None:
+                return r
+        return None
+
+    def symbol_of(self, name: str) -> str:
+        """How this exchange writes the market of coin `name` in the simulation's currency."""
+        return f"{name}{self.suffix}"
 
     async def maybe_refresh_status(self) -> None:
         """Refresh the list of open markets every `market_status_refresh_seconds`."""

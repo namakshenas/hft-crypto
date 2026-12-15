@@ -91,6 +91,8 @@ export interface MarketRow {
   learned_pct: Dec;             // memory: average result of its own round trips, % of the money bought
   learned_trips: Dec;           // round trips in that memory (older ones count less)
   exit_drop_pct: Dec | null;    // selling one order into the bids now: % below our bid (depth check)
+  qty_step: Dec | null;         // the exchange's quantity step in this market (a buy is a multiple of it)
+  min_order: Dec | null;        // the exchange's smallest order here, buy or sell
   off: boolean;                 // proven markets: switched off by its own record (no new bid)
   eligible: boolean;
   score: Dec | null;
@@ -143,6 +145,10 @@ export interface InventoryRow {
 export interface ExchangeBalance {
   allocation: Dec;
   edge_pct: Dec;        // the edge its markets need over 2 maker fees right now (adaptive)
+  order_rules: boolean;       // the exchange's own order rules are read (quantity step, smallest order)
+  rules_known: number;        // markets whose rule is known now
+  min_order: Dec | null;      // its smallest order, buy or sell, when every market has the same
+  min_order_varies: boolean;  // ... false when they differ per market
   cash: Dec;
   inventory_cost: Dec;
   inventory_value: Dec;
@@ -192,6 +198,7 @@ export interface ExchangeHealth {
   history_calls: number;
   history_errors: number;
   last_history_error: string | null;
+  rules_error?: string | null;   // the exchange's order rules did not load (the last ones known are kept)
   history_requests_last_minute: number;
 }
 

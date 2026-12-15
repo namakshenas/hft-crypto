@@ -8,7 +8,8 @@ import asyncio
 import logging
 from decimal import Decimal
 
-from .base import BaseAdapter, Quote, Trade, clean_closes, make_trades, ms_to_dt, now_utc, quote_from_book
+from .base import (BaseAdapter, OrderRule, Quote, Trade, clean_closes, make_trades, ms_to_dt, now_utc, positive,
+                   quote_from_book)
 
 log = logging.getLogger(__name__)
 BASE = "https://api1.tabdeal.org/r"
@@ -18,11 +19,31 @@ DEPTH_LIMITS = (5, 10, 20, 50, 100)
 
 class TabdealAdapter(BaseAdapter):
     has_history = True
+    has_rules = True
     max_concurrency = 6
 
     async def load_tradable(self) -> set[str] | None:
+        # /api/v1/exchangeInfo also carries every market's order rules (Binance-style filters:
+        # LOT_SIZE.stepSize = the quantity step, MIN_NOTIONAL.minNotional = the smallest order
+        # in the quote currency), so they are read from the same answer: no extra request.
         data = await self.get_json(f"{BASE}/api/v1/exchangeInfo")
-        return {m["symbol"] for m in data if m.get("quoteAsset") == self.suffix and m.get("status") == "TRADING"}
+        mine = [m for m in data if isinstance(m, dict) and m.get("quoteAsset") == self.suffix]
+        rules = {}
+        for m in mine:
+            f = {x.get("filterType"): x for x in m.get("filters") or [] if isinstance(x, dict)}
+            rules[m["symbol"]] = OrderRule(positive((f.get("LOT_SIZE") or {}).get("stepSize")),
+                                           positive((f.get("MIN_NOTIONAL") or {}).get("minNotional")))
+        if rules:
+            self.rules, self.rules_error = rules, None
+        return {m["symbol"] for m in mine if m.get("status") == "TRADING"}
+
+    async def maybe_refresh_rules(self) -> None:
+        # The rules come with the list of open markets, which `fetch` reads again every few
+        # minutes: only the first load (at startup, before any book) is made from here.
+        if not self.rules:
+            await self.maybe_refresh_status()
+            if not self.rules:
+                self.rules_error = "no order rules yet (the market list did not load)"
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()

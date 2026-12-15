@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 
-from app.adapters.base import Trade
+from app.adapters.base import OrderRule, Trade
 from app.book import fill_for_qty, imbalance, price_step, spread_pct
 from app.mm import MarketMaker, MemoryStore, buyer_seller_counts, price_move_pct
 
@@ -1176,3 +1176,93 @@ async def test_price_history_is_asked_only_where_the_gap_pays_never_measured_fir
     assert off.history_requests({KEY: book()}, T0) == {}
     await off.on_tick({KEY: book()}, {KEY: history(T0)}, T0)
     assert off.markets[KEY].bid is not None
+
+
+# ---------------------------------------------------------------- the exchange's own order rules
+
+def ruled(settings, step="0.01", low="50000"):
+    """One order per market on an exchange whose rules are read: quantity step 0.01 coin, smallest
+    order 50,000."""
+    e = engine(replace(settings, mm=replace(settings.mm, max_inventory_tmn=D("5000000"))))
+    e.rule_exchanges = {EX}
+    e.rules[KEY] = OrderRule(D(step) if step else None, D(low) if low else None)
+    return e
+
+
+async def test_a_buy_is_a_whole_number_of_the_exchanges_quantity_steps(settings):
+    e = ruled(settings)
+    m = await start(e)
+    # 5,000,000 / 99,901 = 50.0495...: rounded DOWN to the step, never up over the order
+    assert m.bid.qty == D("50.04") and m.bid.qty * m.bid.price <= D("5000000")
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    ev = await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    assert ev[0]["qty"] == D("50.04") and m.inv_cost == D("50.04") * D("99901")
+    assert m.ask.qty == D("50.04") and m.bid is None                # all of it out, nothing more bought
+    # an exchange whose rules are not read is quoted as before, to the last decimal
+    e = engine(settings)
+    m = await start(e)
+    assert m.bid.qty == D("5000000") / D("99901")
+
+
+async def test_no_bid_until_the_exchanges_order_rules_are_known(settings):
+    e = engine(settings)
+    e.rule_exchanges = {EX}                                         # rules are read here, none known yet
+    m = await start(e)
+    assert m.bid is None and m.status == "no bid: the exchange's order rules for this market are not known yet"
+    e.rules[KEY] = OrderRule(D("0.001"), D("50000"))
+    t1 = T0 + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(t1)}, t1)
+    assert m.bid.qty == D("50.049") and m.status == "bidding"
+    # a buy under the exchange's smallest order is not placed either
+    e = ruled(settings, low="6000000")
+    m = await start(e)
+    assert m.bid is None and "under the exchange's smallest order (6000000 Toman)" in m.status
+
+
+async def test_a_leftover_under_the_smallest_order_is_not_sold_alone(settings):
+    e = ruled(settings)
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)             # bought 50.04 at 99,901
+    assert m.ask.qty == D("50.04")
+    t2 = T0 + timedelta(seconds=20)
+    hist += [tr("b1", 100499, "49.8", t2)]                          # buyers take 49.8 of our ask
+    ev = await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert [(x["side"], x["qty"]) for x in ev] == [("sell", D("49.8"))]
+    # 0.24 coin is left, worth 23,976: the exchange takes no order under 50,000
+    assert m.inv_qty == D("0.24") and m.ask is None
+    assert "leftover under the exchange's smallest order (50000 Toman): sold with this market's next buy" in m.status
+    # ... but the market is bought again: the bid tops the leftover up to one order
+    assert m.bid.qty == D("49.80") and m.bid.qty * m.bid.price + m.inv_cost <= D("5000000")
+    # neither the hold limit nor the hard limit acts on a leftover: nothing is sold at market
+    t3 = T0 + timedelta(minutes=61)
+    assert await e.on_tick({KEY: book(t=t3)}, {KEY: history(t3)}, t3) == []
+    assert m.inv_qty == D("0.24") and m.ask is None and m.bid is not None and m.stop_ticks == 0
+    # the bid fills: the leftover is sold together with the new coin, and the hold limit counts
+    # from this buy, not from the first one an hour ago
+    t4 = t3 + timedelta(seconds=10)
+    ev = await e.on_tick({KEY: book(t=t4)}, {KEY: history(t3) + [tr("s2", 99900, 100, t4)]}, t4)
+    assert [(x["side"], x["qty"]) for x in ev] == [("buy", D("49.80"))]
+    assert m.inv_qty == D("50.04") and m.inv_since == t4
+    assert m.ask.qty == D("50.04") and m.ask.reason == "quote"
+    # the same after a restart: replaying the fills finds the same start of the position
+    store = e.store
+    again = MarketMaker(e.s, store, e.s.local_exchanges)
+    again.rule_exchanges, again.rules = {EX}, dict(e.rules)
+    await again.restore()
+    assert again.markets[KEY].inv_qty == D("50.04") and again.markets[KEY].inv_since == t4
+
+
+async def test_coin_worth_the_smallest_order_is_still_sold(settings):
+    e = ruled(settings)
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    t2 = T0 + timedelta(seconds=20)
+    hist += [tr("b1", 100499, "49", t2)]                            # 1.04 coin left: 103,896 at the bid
+    await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert m.inv_qty == D("1.04") and m.ask.qty == D("1.04")
+    assert "leftover" not in m.status

@@ -72,10 +72,10 @@ import logging
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Protocol
 
-from .adapters.base import Quote, Trade
+from .adapters.base import OrderRule, Quote, Trade
 from .book import HUNDRED, ZERO, fill_for_qty, imbalance, price_step, spread_pct
 from .config import Settings
 from .performance import bucket_equity
@@ -284,6 +284,12 @@ class MarketMaker:
         # exchanges whose adapter can fetch a market's 1-minute price history (set by the collector):
         # the lively-market check applies only there
         self.history_exchanges: set[str] = set()
+        # exchanges whose adapter reads the exchange's own order rules, and the rule of each
+        # market (both set by the collector): there a buy is a multiple of the market's quantity
+        # step and no order, buy or sell, is smaller than the exchange's smallest order. On such
+        # an exchange a market whose rule is not known gets no bid.
+        self.rule_exchanges: set[str] = set()
+        self.rules: dict[tuple[str, str], OrderRule] = {}
         self._init_state()
 
     def _init_state(self) -> None:
@@ -338,8 +344,8 @@ class MarketMaker:
         realized = ZERO
         if side == "buy":
             self.cash[m.exchange] = self.cash.get(m.exchange, ZERO) - notional - fee
-            if m.inv_qty <= 0:
-                m.inv_since = ts
+            if m.inv_qty <= 0 or self.leftover(m, price):     # a leftover is not a position: the
+                m.inv_since = ts                              # hold limits count from this buy
             m.inv_qty += qty
             m.inv_cost += notional
             m.inv_fees += fee
@@ -433,7 +439,7 @@ class MarketMaker:
             f = HALF ** (Decimal(str((ts - at).total_seconds())) / 3600 / hl)
             self.edge_loss[ex] = self.edge_loss.get(ex, ZERO) * f
             self.edge_sold[ex] = self.edge_sold.get(ex, ZERO) * f
-            unit = self.s.money_unit                                    # one Toman (a tiny amount in USDT)
+            unit = self.s.money_unit                                    # a five-millionth of one order
             if self.edge_loss[ex] < unit and self.edge_sold[ex] < unit:  # under it: forgotten
                 self.edge_loss[ex] = self.edge_sold[ex] = ZERO
         if at is None or ts > at:
@@ -666,8 +672,8 @@ class MarketMaker:
 
             # 2. inventory risk: sell at market
             # (the soft stop sells nothing here: it lets the ask go below break-even, in _quote)
-            if m.inv_qty <= 0:
-                m.stop_ticks = m.hard_ticks = 0
+            if m.inv_qty <= 0 or (q is not None and self.leftover(m, q.bid)):
+                m.stop_ticks = m.hard_ticks = 0     # nothing held, or a leftover too small to sell
             elif q is not None:     # no decision on a stale book: the counts neither grow nor reset
                 held = now - m.inv_since if m.inv_since else timedelta(0)
                 m.stop_ticks = m.stop_ticks + 1 if self._loss_reached(m, mm.stop_loss_pct) else 0
@@ -695,6 +701,14 @@ class MarketMaker:
 
         await self._snapshot(now)
         return events
+
+    def leftover(self, m: Market, price: Decimal | None) -> bool:
+        """Coin held that is worth less than the exchange's smallest order at `price`. The exchange
+        would refuse an order for it, so it is not sold on its own (no ask, no sale at market, no
+        hold limit, no stop): it waits, and is sold together with the market's next buy."""
+        r = self.rules.get(m.key)
+        return bool(m.inv_qty > 0 and price is not None and r is not None and r.min_order is not None
+                    and m.inv_qty * price < r.min_order)
 
     @staticmethod
     def _loss_reached(m: Market, pct: Decimal) -> bool:
@@ -735,8 +749,10 @@ class MarketMaker:
         notes = []
         reserved = ZERO
         pull_bid = mm.imbalance_pull > 0 and e.imbalance is not None and e.imbalance <= -mm.imbalance_pull
+        rule = self.rules.get(m.key)
+        left = self.leftover(m, q.bid)      # too small to sell on its own: no ask, and no hold limit
         # held past the hold limit: sell out, buy no more
-        exiting = (m.inv_qty > 0 and m.inv_since is not None
+        exiting = (m.inv_qty > 0 and not left and m.inv_since is not None
                    and now - m.inv_since >= timedelta(minutes=mm.inventory_max_hold_minutes))
         # bid
         if e.eligible and self._cooling(m, now):
@@ -747,23 +763,37 @@ class MarketMaker:
             pass
         elif selected and e.eligible:
             room = mm.max_inventory_tmn - m.inv_cost
-            spend = min(mm.order_size_tmn, room)
+            spend = fits = min(mm.order_size_tmn, room)
+            qty = spend / e.our_bid
+            if rule is not None and rule.qty_step is not None:
+                # the exchange takes whole quantity steps only (0.01 GRAM): round down to one
+                qty = (qty / rule.qty_step).to_integral_value(ROUND_FLOOR) * rule.qty_step
+                spend = qty * e.our_bid
             cost = spend * (1 + self.s.maker_fee(m.exchange))
             if pull_bid:
                 notes.append("bid pulled: sellers heavy")
+            elif rule is None and m.exchange in self.rule_exchanges:
+                notes.append("no bid: the exchange's order rules for this market are not known yet")
+            elif fits > 0 and qty <= 0:
+                notes.append("no bid: one quantity step costs more than the order")
             elif spend < mm.order_size_tmn / 2 or spend < mm.min_buy_tmn:
                 notes.append("inventory full")
+            elif rule is not None and rule.min_order is not None and spend < rule.min_order:
+                notes.append(f"no bid: under the exchange's smallest order ({rule.min_order.normalize():f} {self.s.currency})")
             elif free < cost:
                 notes.append(f"no free {self.s.currency}")
             else:
-                m.bid = Order("buy", e.our_bid, spend / e.our_bid, now)
+                m.bid = Order("buy", e.our_bid, qty, now)
                 reserved = cost
         # ask: sell what we hold, one step inside the best ask (join it when there's no room), but
         # never below break-even: a resting quote doesn't lock in a loss. Past the hold limit, or
         # while the loss is at the soft stop, it may: selling as a maker near the best ask loses
         # far less than crossing the gap at the taker fee, which is left to the hard limit and
         # the hard stop.
-        if m.inv_qty > 0:
+        if left:
+            notes.append(f"leftover under the exchange's smallest order ({rule.min_order.normalize():f} "
+                         f"{self.s.currency}): sold with this market's next buy")
+        elif m.inv_qty > 0:
             price = e.our_ask if e.our_ask is not None and e.our_ask > q.bid else q.ask
             floor = self.break_even(m, price_step(q))
             reason = "quote"
@@ -787,7 +817,11 @@ class MarketMaker:
                 notes.append("at the soft stop")
             # always out, also with buyers heavy: waiting for a better price keeps the coin, and
             # coin that isn't sold is what the forced exits lose money on
-            size = m.inv_qty if m.inv_qty * price <= mm.order_size_tmn * Decimal("1.5") else mm.order_size_tmn / price
+            size = m.inv_qty
+            if m.inv_qty * price > mm.order_size_tmn * Decimal("1.5"):
+                size = mm.order_size_tmn / price
+                if rule is not None and rule.qty_step is not None:
+                    size = (size / rule.qty_step).to_integral_value(ROUND_FLOOR) * rule.qty_step or m.inv_qty
             m.ask = Order("sell", price, size, now, reason)
         if m.bid and m.ask:
             m.status = "quoting both sides"
@@ -843,6 +877,7 @@ class MarketMaker:
             out[ex] = {
                 "allocation": self.s.capital_for(ex),
                 "edge_pct": self.edge_pct(ex),      # the edge its markets need now (adaptive)
+                **self._rules_view(ex),
                 "cash": self.cash.get(ex, ZERO),
                 "inventory_cost": sum((m.inv_cost for m in ms), ZERO),
                 "inventory_value": value,
@@ -852,6 +887,15 @@ class MarketMaker:
                 "fills": sum(m.fills for m in ms),
             }
         return out
+
+    def _rules_view(self, ex: str) -> dict:
+        """The exchange's own order rules as the pages show them: its smallest order (one number
+        when every market has the same), and how many of its markets have a known rule."""
+        known = [self.rules[(ex, c)] for c in self.s.coins if (ex, c) in self.rules]
+        lows = {r.min_order for r in known if r.min_order is not None}
+        return {"order_rules": ex in self.rule_exchanges, "rules_known": len(known),
+                "min_order": lows.pop() if len(lows) == 1 else None,
+                "min_order_varies": len(lows) > 1}
 
     def markets_view(self, books: dict[tuple[str, str], Quote]) -> list[dict]:
         rows = []
@@ -869,6 +913,8 @@ class MarketMaker:
                 "move_pct": m.move_pct, "move_at": m.move_at,
                 "learned_pct": e.learned_pct, "learned_trips": m.mem_trips,
                 "exit_drop_pct": e.exit_drop_pct, "off": e.off,
+                "qty_step": rule.qty_step if (rule := self.rules.get(m.key)) else None,
+                "min_order": rule.min_order if rule else None,
                 "eligible": e.eligible, "score": e.score,
                 "our_bid": m.bid.price if m.bid else None, "our_bid_qty": m.bid.qty if m.bid else None,
                 "our_ask": m.ask.price if m.ask else None, "our_ask_qty": m.ask.qty if m.ask else None,

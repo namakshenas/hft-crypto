@@ -69,7 +69,8 @@ export default function HealthPage() {
                   {e.last_error ? <div><span className="font-mono tabular-nums">{dateTime(e.last_error_at)}</span> · {e.last_error}</div> : null}
                   {e.last_trade_error ? <div>trades · {e.last_trade_error}</div> : null}
                   {e.last_history_error ? <div>price history · {e.last_history_error}</div> : null}
-                  {!e.last_error && !e.last_trade_error && !e.last_history_error ? "—" : null}
+                  {e.rules_error ? <div>order rules · {e.rules_error}</div> : null}
+                  {!e.last_error && !e.last_trade_error && !e.last_history_error && !e.rules_error ? "—" : null}
                 </TableCell>
               </TableRow>
             ))}

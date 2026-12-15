@@ -101,6 +101,7 @@ class Collector:
         self.last_tick_ms: float | None = None
         self._client: httpx.AsyncClient | None = None
         self._task: asyncio.Task | None = None
+        self._rules_task: asyncio.Task | None = None
         self._engine_lock = asyncio.Lock()   # a reset never runs in the middle of a tick
 
     @property
@@ -122,11 +123,13 @@ class Collector:
                 "consecutive_errors": 0, "quote_count": 0, "latency_ms": None,
                 "trade_calls": 0, "trade_errors": 0, "last_trade_error": None, "trade_requests_last_minute": 0,
                 "history_calls": 0, "history_errors": 0, "last_history_error": None,
-                "history_requests_last_minute": 0,
+                "history_requests_last_minute": 0, "rules_error": None,
             }
         store = self.db if self.db is not None else MemoryStore()
         self.engine = MarketMaker(self.s, store, self.local_names)
         self.engine.history_exchanges = {a.name for a in self.adapters if a.history_rpm > 0}
+        self.engine.rule_exchanges = {a.name for a in self.adapters if a.has_rules}
+        await self._refresh_rules()     # before the fills are replayed: a leftover is told by them
         await self.engine.restore()
         if run_loop:
             self._task = asyncio.create_task(self._run(), name="collector")
@@ -140,12 +143,13 @@ class Collector:
             self.hub.publish("snapshot", self.snapshot_json)
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+        for task in (self._task, self._rules_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         for a in self.adapters:
             try:
                 await a.close()
@@ -154,21 +158,43 @@ class Collector:
         if self._client:
             await self._client.aclose()
 
-    async def _run(self) -> None:
+    def until_next_tick(self, now: float | None = None) -> float:
+        """Seconds until this simulation's next tick. Ticks sit on the clock: every
+        `fetch_interval_seconds`, `tick_offset_seconds` after the round time (:00, :10, ... or
+        :05, :15, ...). So two simulations' requests to the same exchanges always fall between
+        each other, however long each process took to start and however long it has run."""
         interval = self.s.fetch_interval_seconds
-        # A second simulation starts its ticks later, so the two processes' requests to the same
-        # exchanges fall between each other instead of on top of each other.
-        if self.s.tick_offset_seconds > 0:
-            await asyncio.sleep(self.s.tick_offset_seconds)
+        now = time.time() if now is None else now
+        return interval - ((now - self.s.tick_offset_seconds) % interval)
+
+    async def _run(self) -> None:
+        await asyncio.sleep(self.until_next_tick())
         while True:
-            started = time.monotonic()
             try:
                 await self.tick()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("Tick failed")
-            await asyncio.sleep(max(0.5, interval - (time.monotonic() - started)))
+            await asyncio.sleep(max(0.5, self.until_next_tick()))
+
+    async def _refresh_rules(self) -> None:
+        """Each exchange's own order rules (quantity step, smallest order): read at the start and
+        about once an hour, between ticks. A failure keeps the rules already known."""
+        async def one(a: BaseAdapter) -> None:
+            try:
+                await asyncio.wait_for(a.maybe_refresh_rules(), timeout=self.s.http_timeout_seconds)
+            except Exception as exc:        # a timeout included
+                a.rules_failed(f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__)
+
+        await asyncio.gather(*(one(a) for a in self.adapters if a.has_rules))
+        self._push_rules()
+
+    def _push_rules(self) -> None:
+        self.engine.rules = {(a.name, c): r for a in self.adapters if a.has_rules
+                             for c in self.s.coins if (r := a.rule(c)) is not None}
+        for a in self.adapters:
+            self.health[a.name]["rules_error"] = a.rules_error if a.has_rules else None
 
     async def _fetch_books(self, adapter: BaseAdapter) -> list[Quote]:
         h = self.health[adapter.name]
@@ -257,6 +283,7 @@ class Collector:
             except Exception as exc:
                 log.warning("Quotes not saved: %s", exc)
 
+        self._push_rules()      # the books have told which symbol each coin trades under
         async with self._engine_lock:
             now = now_utc()
             books = self._fresh_books(now)
@@ -276,6 +303,9 @@ class Collector:
                 await self.db.insert_market_trades(new_trades, now)
             except Exception as exc:
                 log.warning("Market trades not saved: %s", exc)
+        # the exchanges' order rules, when due (about hourly): beside the ticks, never inside one
+        if self._rules_task is None or self._rules_task.done():
+            self._rules_task = asyncio.create_task(self._refresh_rules(), name="order-rules")
 
     def _fresh_books(self, now: datetime) -> dict[tuple[str, str], Quote]:
         stale = self.s.stale_threshold_seconds

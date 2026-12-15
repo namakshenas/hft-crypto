@@ -38,6 +38,8 @@ def D(value: Any) -> Decimal:
 
 TMN = "TMN"
 # With no `simulations:` section in config.yaml there is one simulation: the Toman pairs.
+# An amount under one order ÷ this is treated as nothing (`Settings.money_unit`).
+TINY_SHARE = Decimal(5_000_000)
 DEFAULT_SIMULATIONS = {"tmn": {"name": "Toman pairs", "quote": TMN}}
 SIMULATION_KEYS = ("name", "quote")     # the rest of a simulation's block overrides config.yaml
 
@@ -145,7 +147,7 @@ class Settings:
     simulation_name: str = "Toman pairs"
     quote_ccy: str = TMN                  # every market of this simulation is <coin>/<quote_ccy>
     simulations: dict[str, dict[str, str]] = field(default_factory=dict)   # id -> {name, quote}, all of them
-    tick_offset_seconds: float = 0.0      # wait this long before the first tick (spreads the requests)
+    tick_offset_seconds: float = 0.0      # ticks sit this long after the round time (spreads the requests)
 
     @property
     def currency(self) -> str:
@@ -154,9 +156,9 @@ class Settings:
 
     @property
     def money_unit(self) -> Decimal:
-        """One millionth of a fifth of an order: 1 Toman with the default 5,000,000-Toman order.
-        Amounts under it are treated as nothing, whatever the currency."""
-        return self.mm.order_size_tmn / Decimal(5_000_000)
+        """A five-millionth of one order, in the simulation's own currency. Amounts under it are
+        treated as nothing: it is the same share of an order in every simulation."""
+        return self.mm.order_size_tmn / TINY_SHARE
 
     def exchange(self, name: str) -> ExchangeConfig:
         return self.exchanges.get(name) or ExchangeConfig(name=name)

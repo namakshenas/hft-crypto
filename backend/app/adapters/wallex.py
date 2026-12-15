@@ -5,14 +5,24 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from .base import BaseAdapter, Quote, Trade, iso_to_dt, make_trades, now_utc, quote_from_book, udf_closes
+from .base import (BaseAdapter, OrderRule, Quote, Trade, iso_to_dt, make_trades, now_utc, positive, quote_from_book,
+                   step_from_decimals, udf_closes)
 
 BASE = "https://api.wallex.ir"
 
 
 class WallexAdapter(BaseAdapter):
     has_history = True
+    has_rules = True
     toman_suffix = "TMN"
+
+    async def load_rules(self) -> dict[str, OrderRule]:
+        # /v1/markets: per market "stepSize" = the decimals of a quantity (2 -> 0.01) and
+        # "minNotional" = the smallest order in the quote currency (50000 Toman, 1 USDT).
+        data = await self.get_json(f"{BASE}/v1/markets")
+        return {sym: OrderRule(step_from_decimals(m.get("stepSize")), positive(m.get("minNotional")))
+                for sym, m in (((data.get("result") or {}).get("symbols")) or {}).items()
+                if isinstance(m, dict) and m.get("quoteAsset") == self.suffix}
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         data = await self.get_json(f"{BASE}/v2/depth/all")

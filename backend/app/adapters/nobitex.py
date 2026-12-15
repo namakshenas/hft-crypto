@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from .base import TMN, BaseAdapter, Quote, Trade, make_trades, ms_to_dt, now_utc, quote_from_book, udf_closes
+from .base import (TMN, BaseAdapter, OrderRule, Quote, Trade, make_trades, ms_to_dt, now_utc, positive,
+                   quote_from_book, udf_closes)
 
 BASE = "https://apiv2.nobitex.ir"
 RIAL_PER_TOMAN = Decimal("10")
@@ -17,6 +18,7 @@ RIAL_PER_TOMAN = Decimal("10")
 
 class NobitexAdapter(BaseAdapter):
     has_history = True
+    has_rules = True
 
     @property
     def divisor(self) -> Decimal:
@@ -31,6 +33,16 @@ class NobitexAdapter(BaseAdapter):
             if dst == ("rls" if self.quote_ccy == TMN else self.quote_ccy.lower()) and not st.get("isClosed", False):
                 out.add(f"{src.upper()}{self.suffix}")
         return out or None
+
+    async def load_rules(self) -> dict[str, OrderRule]:
+        # /v2/options: "amountPrecisions" is the quantity step of every market ({"GRAMUSDT": "0.001"}),
+        # "minOrders" the smallest order per quote currency ({"rls": "500000", "usdt": "0.5"}; Rial
+        # for the Toman markets, so it is divided like the prices).
+        data = (await self.get_json(f"{BASE}/v2/options")).get("nobitex") or {}
+        low = positive((data.get("minOrders") or {}).get("rls" if self.quote_ccy == TMN else self.quote_ccy.lower()))
+        min_order = low / self.divisor if low is not None else None
+        return {sym: OrderRule(positive(step), min_order)
+                for sym, step in (data.get("amountPrecisions") or {}).items() if sym.endswith(self.suffix)}
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
         await self.maybe_refresh_status()

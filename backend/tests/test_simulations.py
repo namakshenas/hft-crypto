@@ -47,7 +47,7 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     s = load_settings()
     assert (s.simulation, s.simulation_name, s.quote_ccy, s.currency) == ("usdt", "USDT pairs", "USDT", "USDT")
     assert s.mm.order_size_tmn == D("17") and s.mm.max_inventory_tmn == D("17") and s.mm.min_buy_tmn == D("1.7")
-    assert s.capital_for("wallex") == D("350")
+    assert s.capital_for("wallex") == D("300")
     assert s.database_url == first.database_url + "_usdt"
     assert s.tick_offset_seconds == 5
     # everything it does not override is the same rule set

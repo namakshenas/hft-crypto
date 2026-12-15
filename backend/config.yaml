@@ -28,10 +28,11 @@ simulations:
     quote: USDT
     # Its ticks start 5 s after the Toman simulation's, so the two don't call an exchange at once.
     tick_offset_seconds: 5
-    # The same sizes as the Toman simulation at about 291,000 Toman a USDT (15 Dec 2026):
-    # 100M Toman = 343 USDT, one 5M-Toman order = 17 USDT, the 500k minimum buy = 1.7 USDT.
+    # Each exchange starts with 300 USDT (the user's choice, 15 Dec 2026). The order sizes are
+    # the Toman simulation's at about 291,000 Toman a USDT: one 5M-Toman order = 17 USDT, the
+    # 500k minimum buy = 1.7 USDT.
     paper:
-      capital_per_exchange_tmn: 350
+      capital_per_exchange_tmn: 300
     mm:
       order_size_tmn: 17
       max_inventory_tmn: 17

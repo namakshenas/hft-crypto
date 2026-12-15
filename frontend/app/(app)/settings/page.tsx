@@ -59,6 +59,17 @@ const feePct = (fraction: string) => pct(Number(fraction) * 100, 2, false);
 
 function sections(m: Meta) {
   const mm = m.mm, p = m.paper;
+  // what a buy by our bid and a sale at market cost in fees (maker + taker, % of the order), on
+  // the cheapest and the dearest exchange of this simulation
+  const exitFees = m.local_exchanges.map((ex) => m.exchanges[ex]).filter(Boolean)
+    .map((c) => (Number(c.maker_fee) + Number(c.taker_fee)) * 100);
+  const feesLow = exitFees.length ? Math.min(...exitFees) : 0, feesHigh = exitFees.length ? Math.max(...exitFees) : 0;
+  const span = (a: number, b: number, digits: number) =>
+    num(a, digits) === num(b, digits) ? num(a, digits) : `${num(a, digits)} to ${num(b, digits)}`;
+  // a sale at market, as a share of the order: those fees plus about 0.35% for the price under
+  // cost and crossing the gap (measured with 0.45% of fees: such exits lost about 0.8%)
+  const exitPct = (feesLow + feesHigh) / 2 + 0.35;
+  const stopFees = `Fees count: the buy fee and a market sale's taker fee are ${span(feesLow, feesHigh, 2)}% here (see the exchange table below), so ${num(mm.stop_loss_pct, 1)}% is reached after a price drop of about ${span(Number(mm.stop_loss_pct) - feesHigh, Number(mm.stop_loss_pct) - feesLow, 1)}%.`;
   const perExchange = Object.values(p.capital_split);
   const equalSplit = perExchange.length > 0 && perExchange.every((v) => v === perExchange[0]);
 
@@ -113,8 +124,8 @@ function sections(m: Meta) {
       help: "Coin still held this long is sold at market: walking the bids, taker fee. Equal to the hold limit = straight to the market sale." },
     { label: softPhase ? "Soft stop" : "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
       help: softPhase
-        ? `When selling the coin held at market now would lose this share of its cost, nothing is sold at market. While the loss is that large the market gets no new bid and its ask follows the best ask even below break-even: a maker sale (shown as "stop loss · maker"), which saves crossing the gap and the taker fee. When the loss shrinks again the ask goes back to break-even. Fees count: the buy fee and a market sale's taker fee are about 0.45%, so ${num(mm.stop_loss_pct, 1)}% is reached after a price drop of about ${num(Number(mm.stop_loss_pct) - 0.45, 1)}%. Why not sell at market here: on 8–10 Dec such sales went through 1.65% under the buy price while the last trade was 1.11% under it, and an hour later the price was above the sale price in 18 of 20.`
-        : "When selling the coin held at market now would lose this share of its cost, it is sold at market. Fees count: the buy fee and the sell's taker fee are about 0.45%, so a 2% stop fires after a price drop of about 1.5%. (No soft phase: the hard stop is set to the same value.)" },
+        ? `When selling the coin held at market now would lose this share of its cost, nothing is sold at market. While the loss is that large the market gets no new bid and its ask follows the best ask even below break-even: a maker sale (shown as "stop loss · maker"), which saves crossing the gap and the taker fee. When the loss shrinks again the ask goes back to break-even. ${stopFees} Why not sell at market here: on 8–10 Dec such sales went through 1.65% under the buy price while the last trade was 1.11% under it, and an hour later the price was above the sale price in 18 of 20.`
+        : `When selling the coin held at market now would lose this share of its cost, it is sold at market. ${stopFees} (No soft phase: the hard stop is set to the same value.)` },
     { label: "Hard stop", key: "mm.hard_stop_loss_pct", value: softPhase ? pct(mm.hard_stop_loss_pct, 1, false) : "same",
       help: softPhase
         ? "At this loss the coin is sold at market: walking the bids, taker fee. It is the protection against a real crash, which the soft stop alone would ride down until the hard limit. Never less than the soft stop; equal = no soft phase (a market sale at the soft stop's level)."
@@ -133,7 +144,7 @@ function sections(m: Meta) {
   const provenOn = Number(mm.proven_min_trips) > 0;
   const memory: Row[] = [
     { label: "Memory weight", key: "mm.learning_weight", value: on ? num(mm.learning_weight, 2) : "off",
-      help: <>Every market remembers the average result of its own finished round trips, in % of the {ccyName()} bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −0.8%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
+      help: <>Every market remembers the average result of its own finished round trips, in % of the {ccyName()} bought (a win at the minimum gap is about +{num(mm.min_edge_pct, 1)}%, a sale at market about −{num(exitPct, 1)}%). This share of that average is added to the market&apos;s edge. A market that lost needs a gap that much wider before it gets a new bid; one that earned ranks higher. A good memory never lowers the gap needed: the gap must still pay the fees. 0 = off.</> },
     { label: "Memory half-life", key: "mm.learning_half_life_hours", value: halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "never forgets",
       help: "The balance of the memory: a round trip counts half as much after this long, a quarter after twice as long. Short = follows the last few trips (and their luck); long = slow to notice that a market changed. A market pushed out by its losses is tried again as they fade." },
     { label: "Proven markets", key: "mm.proven_min_trips", value: provenOn ? `${num(mm.proven_min_trips, 0)} trips` : "off",
@@ -149,8 +160,8 @@ function sections(m: Meta) {
   const edgeHalfLife = Number(mm.adaptive_edge_half_life_hours);
   const order = Number(mm.order_size_tmn);
   const priorTmn = Number(mm.adaptive_edge_prior_orders) * order;
-  // typical forced exits, as a share of one order: a sale at market about 0.8%, a stop loss about 2.5%
-  const exitLoss = order * 0.008, stopLoss = order * 0.025;
+  // typical forced exits, as a share of one order: a sale at market (above), a stop loss about 2.5%
+  const exitLoss = (order * exitPct) / 100, stopLoss = order * 0.025;
   const adaptive: Row[] = [
     { label: "Highest edge", key: "mm.adaptive_edge_max_pct", value: adaptiveOn ? pct(mm.adaptive_edge_max_pct, 2, false) : "off",
       help: <>The edge is not fixed. On each exchange it rises to what would have paid for that exchange&apos;s own recent forced exits: their losses ÷ the {ccyName()} its ordinary ask sales brought in. It never goes below the minimum edge ({pct(mm.min_edge_pct, 2, false)}) and never above this. A higher edge means only wider gaps get a bid there: fewer trades, and each win covers more of a loss. At or below the minimum edge = off (the edge stays fixed).</> },
@@ -242,7 +253,7 @@ export default function SettingsPage() {
 
       <Section
         title="Local exchanges"
-        description="Fees are placeholders until verified on each exchange (including volume tiers). Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit; the simulations call from the same address and share it, so each has its own budgets."
+        description="Fees are each exchange's own for a basic user (level 1, no volume discount), for the pairs of this simulation. Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit; the simulations call from the same address and share it, so each has its own budgets."
       >
         <Table>
           <TableHeader>

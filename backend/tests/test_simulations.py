@@ -51,11 +51,32 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     assert s.database_url == first.database_url + "_usdt"
     assert s.tick_offset_seconds == 5
     # everything it does not override is the same rule set
-    assert s.mm.min_price_move_pct == first.mm.min_price_move_pct and s.maker_fee("nobitex") == first.maker_fee("nobitex")
+    assert s.mm.min_price_move_pct == first.mm.min_price_move_pct and s.mm.min_edge_pct == first.mm.min_edge_pct
     # both simulations call from one IP: together at most ~85% of Nobitex's 60 trades calls a minute
     both = s.exchange("nobitex").trade_requests_per_minute + first.exchange("nobitex").trade_requests_per_minute
     assert both <= 51
     assert s.max_quoted("nobitex") == 1 and s.exchange("tabdeal").max_requests_per_minute == 72
+
+
+def test_fees_are_each_exchanges_basic_level_per_currency(monkeypatch):
+    """Level 1 (no VIP) of each exchange's own fee table, read on 15 Dec 2026. Nobitex and
+    Wallex charge less on USDT pairs than on Toman pairs; Tabdeal charges the same on both."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
+    want = {
+        "tmn": {"nobitex": ("0.0025", "0.0025"), "wallex": ("0.0025", "0.0030"), "tabdeal": ("0.0033", "0.0035")},
+        "usdt": {"nobitex": ("0.0010", "0.0013"), "wallex": ("0.0010", "0.0013"), "tabdeal": ("0.0033", "0.0035")},
+    }
+    gap = {"tmn": {"nobitex": "0.6", "wallex": "0.6", "tabdeal": "0.76"},
+           "usdt": {"nobitex": "0.3", "wallex": "0.3", "tabdeal": "0.76"}}
+    for sim, fees in want.items():
+        monkeypatch.setenv("SIMULATION", sim)
+        s = load_settings()
+        for ex, (maker, taker) in fees.items():
+            assert (s.maker_fee(ex), s.taker_fee(ex)) == (D(maker), D(taker)), (sim, ex)
+            assert s.taker_fee(ex) >= s.maker_fee(ex), (sim, ex)
+            # the gap a market needs: two maker fills + the minimum edge
+            assert 2 * s.maker_fee(ex) * 100 + s.mm.min_edge_pct == D(gap[sim][ex]), (sim, ex)
 
 
 def test_an_unknown_simulation_stops_the_start(monkeypatch):

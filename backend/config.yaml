@@ -37,14 +37,17 @@ simulations:
       order_size_tmn: 17
       max_inventory_tmn: 17
       min_buy_tmn: 1.7
+    # Fees of the USDT pairs where they differ from the Toman pairs (Tabdeal's are the same).
     # Both simulations call the exchanges from the same IP, so this one gets what the Toman
     # simulation leaves of each limit (its budgets are further down and are not changed):
     exchanges:
       nobitex:
+        fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1
         # trades: 60/minute allowed, the Toman simulation uses 36; 36 + 12 = 80%.
         trade_requests_per_minute: 12
         max_quoted_markets: 1
       wallex:
+        fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1 (0 to 500,000 USDT)
         # 600/minute allowed; the Toman simulation uses about 72, this one about 48.
         trade_requests_per_minute: 36
       bitpin:
@@ -193,7 +196,12 @@ mm:
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20
 
-# Fees are PLACEHOLDERS (fractions, 0.0025 = 0.25%). Verify on each exchange (incl. volume tiers).
+# Fees (fractions, 0.0025 = 0.25%) are each exchange's own table for a BASIC user: level 1, no
+# VIP, no volume discount (read on 15 Dec 2026: Nobitex and Wallex from their fee tables, Tabdeal
+# from tabdeal.org/commissions). The values here are the TOMAN pairs; the USDT pairs' fees are
+# under simulations.usdt above. A real account that trades as much as the simulation would move
+# to cheaper levels (Tabdeal: 0.20% maker above 32,000 USDT in 30 days), so this is the careful
+# end. Bitpin's are still a placeholder (not in the default list, never verified).
 # Resting quotes pay the maker fee; a market exit (timeout / stop loss) pays the taker fee.
 # trade_requests_per_minute: budget for recent-trades calls (one per quoted market per tick).
 # max_requests_per_minute: overall cap on every request to that exchange (0 = none).
@@ -202,7 +210,7 @@ mm:
 # check is not applied on that exchange.
 exchanges:
   nobitex:
-    fees: {maker: 0.0020, taker: 0.0025}
+    fees: {maker: 0.0025, taker: 0.0025}      # Toman pairs, level 1
     # Nobitex docs: recent trades 60 requests/minute, order book 300/minute, price history
     # (/market/udf/history) 60/minute (per IP).
     trade_requests_per_minute: 36
@@ -210,14 +218,14 @@ exchanges:
     max_quoted_markets: 4
     symbol_map: {}
   wallex:
-    fees: {maker: 0.0020, taker: 0.0025}
+    fees: {maker: 0.0025, taker: 0.0030}      # Toman pairs, level 1 (0 to 100M Toman)
     # Wallex answers with x-ratelimit-limit: 600. No limit is documented for its price history.
     trade_requests_per_minute: 60
     history_requests_per_minute: 6
     max_quoted_markets: 4
     symbol_map: {}
   bitpin:
-    fees: {maker: 0.0020, taker: 0.0025}
+    fees: {maker: 0.0020, taker: 0.0025}      # placeholder, not verified
     # One order-book call per market and ~60 requests/minute allowed: stay under it.
     # 48/min = 8 per 10 s tick for books AND trades together: quoted markets first
     # (book + trades), the rest of the books stalest first (see adapters/bitpin.py).
@@ -227,7 +235,7 @@ exchanges:
     max_quoted_markets: 2
     symbol_map: {}
   tabdeal:
-    fees: {maker: 0.0020, taker: 0.0025}
+    fees: {maker: 0.0033, taker: 0.0035}      # level 1 (under 1,000 USDT a month); the same for Toman and USDT pairs
     # Tabdeal's docs state no number: stay modest. Its price history (/plots/history/) is the
     # chart's own data and is not in the API docs.
     trade_requests_per_minute: 36

@@ -19,7 +19,7 @@ from .test_adapters import adapter_with
 @pytest.fixture
 def usdt(settings):
     return replace(settings, simulation="usdt", simulation_name="USDT pairs", quote_ccy="USDT",
-                   mm=replace(settings.mm, order_size_tmn=D("17"), max_inventory_tmn=D("17"), min_buy_tmn=D("1.7")))
+                   mm=replace(settings.mm, order_size_tmn=D("17"), max_inventory_tmn=D("17"), min_buy_tmn=D("10")))
 
 
 # ---------------------------------------------------------------- settings
@@ -46,7 +46,7 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     monkeypatch.setenv("SIMULATION", "usdt")
     s = load_settings()
     assert (s.simulation, s.simulation_name, s.quote_ccy, s.currency) == ("usdt", "USDT pairs", "USDT", "USDT")
-    assert s.mm.order_size_tmn == D("17") and s.mm.max_inventory_tmn == D("17") and s.mm.min_buy_tmn == D("1.7")
+    assert s.mm.order_size_tmn == D("17") and s.mm.max_inventory_tmn == D("17") and s.mm.min_buy_tmn == D("10")
     assert s.capital_for("wallex") == D("300")
     assert s.database_url == first.database_url + "_usdt"
     assert s.tick_offset_seconds == 5

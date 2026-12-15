@@ -28,15 +28,16 @@ simulations:
     quote: USDT
     # Its ticks start 5 s after the Toman simulation's, so the two don't call an exchange at once.
     tick_offset_seconds: 5
-    # Each exchange starts with 300 USDT (the user's choice, 15 Dec 2026). The order sizes are
-    # the Toman simulation's at about 291,000 Toman a USDT: one 5M-Toman order = 17 USDT, the
-    # 500k minimum buy = 1.7 USDT.
+    # Each exchange starts with 300 USDT (the user's choice, 15 Dec 2026). One order is the Toman
+    # simulation's at about 291,000 Toman a USDT: one 5M-Toman order = 17 USDT. The minimum buy
+    # is 10 USDT (the user's choice; the Toman one, 500k, would be 1.7): a bid fills from trades
+    # only when they add up to 10 USDT, and a holding under 7 USDT is the only one topped up.
     paper:
       capital_per_exchange_tmn: 300
     mm:
       order_size_tmn: 17
       max_inventory_tmn: 17
-      min_buy_tmn: 1.7
+      min_buy_tmn: 10
     # Fees of the USDT pairs where they differ from the Toman pairs (Tabdeal's are the same).
     # Both simulations call the exchanges from the same IP, so this one gets what the Toman
     # simulation leaves of each limit (its budgets are further down and are not changed):

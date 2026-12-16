@@ -702,13 +702,21 @@ class MarketMaker:
         await self._snapshot(now)
         return events
 
-    def leftover(self, m: Market, price: Decimal | None) -> bool:
-        """Coin held that is worth less than the exchange's smallest order at `price`. The exchange
-        would refuse an order for it, so it is not sold on its own (no ask, no sale at market, no
-        hold limit, no stop): it waits, and is sold together with the market's next buy."""
+    def min_sell(self, m: Market) -> Decimal | None:
+        """The smallest sell order in this market: the exchange's own smallest order, or our own
+        `min_sell_tmn` where that is set and larger. None = no minimum known."""
         r = self.rules.get(m.key)
-        return bool(m.inv_qty > 0 and price is not None and r is not None and r.min_order is not None
-                    and m.inv_qty * price < r.min_order)
+        low = r.min_order if r is not None else None
+        own = self.s.mm.min_sell_tmn
+        return own if own > 0 and (low is None or own > low) else low
+
+    def leftover(self, m: Market, price: Decimal | None) -> bool:
+        """Coin held that is worth less than the smallest sell order at `price` (the exchange
+        would refuse an order under its own minimum; ours may be set higher). It is not sold on
+        its own (no ask, no sale at market, no hold limit, no stop): it waits, and is sold
+        together with the market's next buy."""
+        low = self.min_sell(m)
+        return bool(m.inv_qty > 0 and price is not None and low is not None and m.inv_qty * price < low)
 
     @staticmethod
     def _loss_reached(m: Market, pct: Decimal) -> bool:
@@ -791,8 +799,10 @@ class MarketMaker:
         # far less than crossing the gap at the taker fee, which is left to the hard limit and
         # the hard stop.
         if left:
-            notes.append(f"leftover under the exchange's smallest order ({rule.min_order.normalize():f} "
-                         f"{self.s.currency}): sold with this market's next buy")
+            low = self.min_sell(m)
+            whose = "the exchange's smallest order" if rule is not None and rule.min_order == low else "the smallest sell"
+            notes.append(f"leftover under {whose} ({low.normalize():f} {self.s.currency}): "
+                         "sold with this market's next buy")
         elif m.inv_qty > 0:
             price = e.our_ask if e.our_ask is not None and e.our_ask > q.bid else q.ask
             floor = self.break_even(m, price_step(q))

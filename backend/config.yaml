@@ -42,6 +42,9 @@ simulations:
       order_size_tmn: 20
       max_inventory_tmn: 20
       min_buy_tmn: 10
+      # Smallest sell order 5 USDT on every exchange (the user's choice, 16 Dec 2026): above the
+      # exchanges' own minimum (0.5 to 1 USDT). Coin worth less is not sold on its own.
+      min_sell_tmn: 5
     # Fees of the USDT pairs: each exchange's own table for a basic user (level 1), all of them
     # written here. The request budgets are the one thing that has to fit beside the other
     # simulation: both call the exchanges from the same IP, so an exchange's limit is split.
@@ -85,6 +88,13 @@ mm:
   # much at or below its price; smaller trades buy nothing. A book that trades through the bid
   # fills it in full. Sells are never held back by it. At most order_size_tmn; 0 = off.
   min_buy_tmn: 500000
+  # Smallest sell order of our own. 0 = off: only the exchange's own smallest order applies (read
+  # from the exchange, see adapters). Above 0, the larger of the two: coin held that is worth
+  # less at the best bid gets no ask and is not sold at market; the hold limits and the stops
+  # leave it alone, and it is sold together with that market's next buy. It is about the ORDER
+  # we place, not about each fill: an ask for a whole order can still be filled in small
+  # pieces. At most half of order_size_tmn.
+  min_sell_tmn: 0
   # Quotes sit one price step inside the best bid and ask. Quote only when that captured gap
   # (our ask - our bid) is at least 2 maker fees (buy + sell) + min_edge_pct, and the book's own
   # gap is at most max_spread_pct (a wider book is a dead market).

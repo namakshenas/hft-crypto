@@ -26,6 +26,7 @@ export interface Meta {
     order_size_tmn: Dec;
     max_inventory_tmn: Dec;
     min_buy_tmn: Dec;                // smallest buy: no bid and no bid fill for less (0 = off)
+    min_sell_tmn: Dec;               // smallest sell order of our own (0 = only the exchange's own)
     max_exit_drop_pct: Dec;          // depth check: no bid when selling one order back drops more (0 = off)
     min_edge_pct: Dec;
     max_spread_pct: Dec;

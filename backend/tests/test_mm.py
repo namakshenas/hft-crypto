@@ -1287,3 +1287,39 @@ async def test_fills_of_an_exchange_that_was_removed_keep_their_result(settings)
     assert set(e.exchange_balances()) == {"nobitex", "wallex"}
     await e.on_tick({("oldex", "BTC"): q("oldex", "BTC", "1000", "1020")}, {}, T0 + timedelta(seconds=10))
     assert e.markets[("oldex", "BTC")].bid is None and e.fill_count == 2      # never quoted again
+
+
+async def test_our_own_smallest_sell_is_used_where_it_is_larger_than_the_exchanges(settings):
+    """`min_sell_tmn` above the exchange's own smallest order: coin worth less than it is a
+    leftover (no ask, no market sale, no hold limit) and is sold with the market's next buy."""
+    own = replace(settings, mm=replace(settings.mm, min_sell_tmn=D("500000")))
+    e = ruled(own)                                                  # the exchange itself: 50,000
+    m = await start(e)
+    assert e.min_sell(m) == D("500000")
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)             # bought 50.04 at 99,901
+    t2 = T0 + timedelta(seconds=20)
+    hist += [tr("b1", 100499, "47", t2)]                            # 3.04 coin left: 303,696 at the bid
+    await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert m.inv_qty == D("3.04") and m.ask is None and m.bid is not None
+    assert "leftover under the smallest sell (500000 Toman): sold with this market's next buy" in m.status
+    t3 = T0 + timedelta(minutes=61)                                 # past the hard limit: nothing is sold
+    assert await e.on_tick({KEY: book(t=t3)}, {KEY: history(t3)}, t3) == []
+    assert m.inv_qty == D("3.04") and m.ask is None
+    t4 = t3 + timedelta(seconds=10)                                 # the next buy: all of it is for sale again
+    await e.on_tick({KEY: book(t=t4)}, {KEY: history(t3) + [tr("s2", 99900, 100, t4)]}, t4)
+    assert m.inv_qty == D("50.04") and m.ask.qty == D("50.04") and m.inv_since == t4
+
+    # coin worth more than our minimum is still sold on its own
+    e = ruled(own)
+    m = await start(e)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)
+    hist += [tr("b1", 100499, "44", t2)]                            # 6.04 coin left: 603,396 at the bid
+    await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
+    assert m.inv_qty == D("6.04") and m.ask.qty == D("6.04") and "leftover" not in m.status
+
+    # off (0), or smaller than the exchange's own: the exchange's own smallest order stands
+    assert ruled(settings).min_sell(m) == D("50000")
+    assert ruled(replace(settings, mm=replace(settings.mm, min_sell_tmn=D("1000")))).min_sell(m) == D("50000")

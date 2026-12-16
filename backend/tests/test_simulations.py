@@ -221,7 +221,7 @@ def test_the_usdt_simulation_states_every_amount_and_fee_itself():
     from app.config import BACKEND_DIR
     block = yaml.safe_load((BACKEND_DIR / "config.yaml").read_text())["simulations"]["usdt"]
     assert block["paper"]["capital_per_exchange_tmn"] == 300
-    assert {"order_size_tmn", "max_inventory_tmn", "min_buy_tmn"} <= set(block["mm"])
+    assert {"order_size_tmn", "max_inventory_tmn", "min_buy_tmn", "min_sell_tmn"} <= set(block["mm"])
     for ex in ("nobitex", "wallex"):
         assert set(block["exchanges"][ex]["fees"]) == {"maker", "taker"}, ex
 
@@ -237,3 +237,18 @@ def test_the_two_simulations_tick_half_an_interval_apart_whenever_they_started(s
         assert a % 10 == pytest.approx(0, abs=1e-6) or a % 10 == pytest.approx(10, abs=1e-6)
         assert b % 10 == pytest.approx(5, abs=1e-6)
         assert 0 < first.until_next_tick(now) <= 10 and 0 < second.until_next_tick(now) <= 10
+
+
+def test_the_smallest_sell_is_5_usdt_in_the_usdt_simulation_only(monkeypatch, tmp_path):
+    """The user's choice (16 Dec 2026): no sell order under 5 USDT on any exchange. The Toman
+    simulation has no minimum of its own: there the exchange's own smallest order applies."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SIMULATION", "usdt")
+    s = load_settings()
+    assert s.mm.min_sell_tmn == D("5") and s.mm.min_sell_tmn <= s.mm.order_size_tmn / 2
+    monkeypatch.setenv("SIMULATION", "tmn")
+    assert load_settings().mm.min_sell_tmn == 0
+    # never above half an order: a new bid must still fit beside a leftover
+    p = tmp_path / "config.yaml"
+    p.write_text("mm: {order_size_tmn: 20, min_sell_tmn: 50}\n")
+    assert load_settings(p).mm.min_sell_tmn == D("10")

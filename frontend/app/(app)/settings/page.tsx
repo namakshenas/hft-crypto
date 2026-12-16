@@ -182,6 +182,10 @@ function sections(m: Meta) {
       help: `${ccyName()} per bid. An ask sells up to this much (all of it when what is held is at most 1.5× this).` },
     { label: "Smallest buy", key: "mm.min_buy_tmn", value: Number(mm.min_buy_tmn) > 0 ? money(mm.min_buy_tmn) : "off",
       help: "No buy smaller than this. No bid is placed for less (a top-up of a partly filled order included), and a resting bid is filled by the market's new trades only when they add up to at least this much at or below its price; smaller trades buy nothing. A book that trades through the bid still fills it in full. Selling is never held back by it." },
+    { label: "Smallest sell", key: "mm.min_sell_tmn", value: Number(mm.min_sell_tmn) > 0 ? money(mm.min_sell_tmn) : "the exchange's own",
+      help: Number(mm.min_sell_tmn) > 0
+        ? `No sell order smaller than this, on every exchange (where an exchange's own smallest order is larger, that one). Coin held that is worth less at the best bid gets no ask and is not sold at market; the hold limits and the stops leave it alone, it does not stop a new bid, and it is sold together with that market's next buy. It is about the order placed, not about each fill: an ask for a whole order can still be filled in small pieces.`
+        : "No minimum of our own: only each exchange's own smallest order applies (Smallest order, below). A value above 0 would be the smallest sell order on every exchange." },
     { label: "Quantity step", key: "from each exchange", value: "the exchange's own",
       help: "Every buy is a whole number of the exchange's own quantity steps for that coin, rounded down (0.01 GRAM on one exchange: 23.74, never 23.743017). The steps are read from each exchange's public market rules at the start and about once an hour. A market whose rule is not known yet gets no bid." },
     { label: "Smallest order", key: "from each exchange", value: "the exchange's own",

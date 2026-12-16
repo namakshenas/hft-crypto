@@ -200,6 +200,8 @@ export interface ExchangeHealth {
   last_history_error: string | null;
   rules_error?: string | null;   // the exchange's order rules did not load (the last ones known are kept)
   history_requests_last_minute: number;
+  download_bytes?: number;               // downloaded from this exchange since the backend started
+  download_bytes_last_minute?: number;
 }
 
 export interface Snapshot {

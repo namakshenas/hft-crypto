@@ -28,12 +28,12 @@ def usdt(settings):
 def test_the_first_simulation_is_the_default_and_unchanged(monkeypatch):
     monkeypatch.delenv("SIMULATION", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
+    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex")
     s = load_settings()
     assert (s.simulation, s.quote_ccy, s.currency) == ("tmn", "TMN", "Toman")
     assert s.mm.order_size_tmn == D("5000000") and s.capital_for("nobitex") == D("100000000")
     assert s.exchange("nobitex").trade_requests_per_minute == 36 and s.max_quoted("nobitex") == 4
-    assert s.exchange("tabdeal").max_requests_per_minute == 0          # no cap: every book every tick
+    assert s.exchange("wallex").max_requests_per_minute == 0           # no cap: every book every tick
     assert s.tick_offset_seconds == 0 and s.money_unit == 1
     assert not s.database_url.endswith("_tmn") and not s.database_url.endswith("_usdt")
     assert list(s.simulations) == ["tmn", "usdt"]
@@ -42,7 +42,7 @@ def test_the_first_simulation_is_the_default_and_unchanged(monkeypatch):
 def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("SIMULATION", raising=False)
-    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
+    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex")
     first = load_settings()
     monkeypatch.setenv("SIMULATION", "usdt")
     s = load_settings()
@@ -56,20 +56,19 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     # both simulations call from one IP: together at most ~85% of Nobitex's 60 trades calls a minute
     both = s.exchange("nobitex").trade_requests_per_minute + first.exchange("nobitex").trade_requests_per_minute
     assert both <= 51
-    assert s.max_quoted("nobitex") == 1 and s.exchange("tabdeal").max_requests_per_minute == 72
+    assert s.max_quoted("nobitex") == 1
 
 
 def test_fees_are_each_exchanges_basic_level_per_currency(monkeypatch):
     """Level 1 (no VIP) of each exchange's own fee table, read on 15 Dec 2026. Nobitex and
-    Wallex charge less on USDT pairs than on Toman pairs; Tabdeal charges the same on both."""
+    Wallex charge less on USDT pairs than on Toman pairs."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
+    monkeypatch.setenv("LOCAL_EXCHANGES", "nobitex,wallex")
     want = {
-        "tmn": {"nobitex": ("0.0025", "0.0025"), "wallex": ("0.0025", "0.0030"), "tabdeal": ("0.0033", "0.0035")},
-        "usdt": {"nobitex": ("0.0010", "0.0013"), "wallex": ("0.0010", "0.0013"), "tabdeal": ("0.0033", "0.0035")},
+        "tmn": {"nobitex": ("0.0025", "0.0025"), "wallex": ("0.0025", "0.0030")},
+        "usdt": {"nobitex": ("0.0010", "0.0013"), "wallex": ("0.0010", "0.0013")},
     }
-    gap = {"tmn": {"nobitex": "0.6", "wallex": "0.6", "tabdeal": "0.76"},
-           "usdt": {"nobitex": "0.3", "wallex": "0.3", "tabdeal": "0.76"}}
+    gap = {"tmn": {"nobitex": "0.6", "wallex": "0.6"}, "usdt": {"nobitex": "0.3", "wallex": "0.3"}}
     for sim, fees in want.items():
         monkeypatch.setenv("SIMULATION", sim)
         s = load_settings()
@@ -103,11 +102,11 @@ BOOK = {"bids": [["45380", "0.5"], ["45351.1", "1"]], "asks": [["45400.5", "0.4"
 
 
 async def test_nobitex_usdt_pairs_are_not_divided_by_10(usdt):
-    a, urls, client = adapter_with("Nobitex", usdt, {"BTCUSDT": BOOK, "BTCIRT": {"bids": [["1", "1"]], "asks": [["2", "1"]]}})
+    a, urls, client = adapter_with("Nobitex", usdt, BOOK)
     a.tradable = None
     a._status_loaded_at = 1e18                       # skip the market-status call
     quotes = await a.fetch(["BTC"])
-    assert len(quotes) == 1 and quotes[0].quote_ccy == "USDT"
+    assert len(quotes) == 1 and quotes[0].quote_ccy == "USDT" and urls[0].endswith("/v3/orderbook/BTCUSDT")
     assert quotes[0].bid == D("45380") and quotes[0].ask == D("45400.5")
     await client.aclose()
 
@@ -125,41 +124,24 @@ async def test_nobitex_usdt_tradable_list(usdt):
     await client.aclose()
 
 
-async def test_wallex_tabdeal_bitpin_usdt_symbols(usdt):
-    cases = {
-        "Wallex": ({"result": {"latestTrades": [{"quantity": "0.5", "price": "45391.01", "isBuyOrder": True,
-                                                 "timestamp": "2026-12-15T11:18:32Z"}]}}, "symbol=BTCUSDT"),
-        "Bitpin": ([{"id": "1_2", "price": "45390", "base_amount": "0.5", "time": 1797333513.6}], "/mth/matches/BTC_USDT/"),
-        "Tabdeal": ([{"id": 207899854, "price": "45390.84", "qty": "0.5", "time": 1797333513651}], "symbol=BTCUSDT"),
-    }
-    for name, (payload, url_part) in cases.items():
-        a, urls, client = adapter_with(name, usdt, payload)
-        tr = await a.fetch_trades("BTC")
-        assert url_part in urls[0], (name, urls)
-        assert len(tr) == 1 and D("45000") < tr[0].price < D("46000"), name
-        await client.aclose()
-    plots = {"data": [{"time": 1797329160, "close": 45060.37}, {"time": 1797329220, "close": 45070.0}]}
-    a, urls, client = adapter_with("Tabdeal", usdt, plots)
-    assert len(await a.fetch_closes("BTC", 60)) == 2 and "symbol=BTC_USDT&" in urls[0]
+async def test_wallex_usdt_symbols(usdt):
+    payload = {"result": {"latestTrades": [{"quantity": "0.5", "price": "45391.01", "isBuyOrder": True,
+                                            "timestamp": "2026-12-15T11:18:32Z"}]}}
+    a, urls, client = adapter_with("Wallex", usdt, payload)
+    tr = await a.fetch_trades("BTC")
+    assert "symbol=BTCUSDT" in urls[0] and len(tr) == 1 and tr[0].price == D("45391.01")
     await client.aclose()
 
 
-async def test_tabdeal_fetches_every_book_without_a_cap_and_rotates_under_one(settings, usdt):
-    coins = [f"C{i}" for i in range(12)]
-
-    async def books(s, cap, **kw):
-        a, urls, client = adapter_with("Tabdeal", replace(s, coins=coins), BOOK)
-        a.tradable, a._status_loaded_at, a.max_rpm = None, 1e18, cap
-        got = [q.symbol for q in await a.fetch(coins, **kw)]
-        again = [q.symbol for q in await a.fetch(coins, **kw)] if cap else []
+async def test_usdt_books_are_asked_for_by_their_usdt_symbols(usdt):
+    from .test_adapters import NOBITEX_BOOK, WALLEX_BOOK, book_adapter
+    for name, book, url, bid in (("Wallex", WALLEX_BOOK, "https://api.wallex.ir/v1/depth?symbol=BTCUSDT", "100"),
+                                 ("Nobitex", NOBITEX_BOOK, "https://apiv2.nobitex.ir/v3/orderbook/BTCUSDT", "1000")):
+        a, urls, client = book_adapter(name, usdt, ["BTC"], book=book)
+        quotes = await a.fetch(["BTC"])
+        assert urls == [url] and quotes[0].quote_ccy == "USDT"
+        assert quotes[0].bid == D(bid), name                # USDT markets: nothing is divided
         await client.aclose()
-        return got, again
-
-    got, _ = await books(settings, 0)
-    assert got == coins                                    # the Toman simulation: as before
-    got, again = await books(usdt, 72, priority=("C11",), reserve=3)
-    assert len(got) == 9 and got[0] == "C11"                # 12 a tick, 3 kept for trades / history
-    assert {"C9", "C10"} <= set(again) and "C11" in again   # the ones left out come first next time
 
 
 # ---------------------------------------------------------------- engine and export
@@ -197,14 +179,6 @@ WALLEX_MARKETS = {"result": {"symbols": {
     "GRAMTMN": {"quoteAsset": "TMN", "stepSize": 2, "minQty": 0.01, "minNotional": 50000},
     "GRAMUSDT": {"quoteAsset": "USDT", "stepSize": 2, "minQty": 0.01, "minNotional": 1},
     "DOGEUSDT": {"quoteAsset": "USDT", "stepSize": 1, "minQty": 0.1, "minNotional": 1}}}}
-TABDEAL_INFO = [
-    {"symbol": "GRAMIRT", "quoteAsset": "IRT", "status": "TRADING", "filters": [
-        {"filterType": "LOT_SIZE", "minQty": "0.00001000", "stepSize": "0.01000000"},
-        {"filterType": "MIN_NOTIONAL", "minNotional": "50000.0000000000000000"}]},
-    {"symbol": "GRAMUSDT", "quoteAsset": "USDT", "status": "TRADING", "filters": [
-        {"filterType": "LOT_SIZE", "minQty": "0.00001000", "stepSize": "0.00001000"},
-        {"filterType": "MIN_NOTIONAL", "minNotional": "1.0000000000000000"}]}]
-
 
 async def test_each_exchanges_order_rules_in_the_simulations_own_currency(settings, usdt):
     """Quantity step and smallest order come from the exchange itself, for the markets of the
@@ -212,9 +186,8 @@ async def test_each_exchanges_order_rules_in_the_simulations_own_currency(settin
     want = {
         ("Nobitex", "tmn"): OrderRule(D("0.001"), D("50000")), ("Nobitex", "usdt"): OrderRule(D("0.001"), D("0.5")),
         ("Wallex", "tmn"): OrderRule(D("0.01"), D("50000")), ("Wallex", "usdt"): OrderRule(D("0.01"), D("1")),
-        ("Tabdeal", "tmn"): OrderRule(D("0.01"), D("50000")), ("Tabdeal", "usdt"): OrderRule(D("0.00001"), D("1")),
     }
-    payloads = {"Nobitex": NOBITEX_OPTIONS, "Wallex": WALLEX_MARKETS, "Tabdeal": TABDEAL_INFO}
+    payloads = {"Nobitex": NOBITEX_OPTIONS, "Wallex": WALLEX_MARKETS}
     for (name, sim), rule in want.items():
         a, urls, client = adapter_with(name, usdt if sim == "usdt" else settings, payloads[name])
         assert a.has_rules and a.rule("GRAM") is None           # nothing known before the first load
@@ -249,7 +222,7 @@ def test_the_usdt_simulation_states_every_amount_and_fee_itself():
     block = yaml.safe_load((BACKEND_DIR / "config.yaml").read_text())["simulations"]["usdt"]
     assert block["paper"]["capital_per_exchange_tmn"] == 300
     assert {"order_size_tmn", "max_inventory_tmn", "min_buy_tmn"} <= set(block["mm"])
-    for ex in ("nobitex", "wallex", "tabdeal"):
+    for ex in ("nobitex", "wallex"):
         assert set(block["exchanges"][ex]["fees"]) == {"maker", "taker"}, ex
 
 

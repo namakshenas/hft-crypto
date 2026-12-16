@@ -187,6 +187,7 @@ class BaseAdapter:
 
     quote_ccy: str = TMN
     toman_suffix: str = "IRT"     # how the exchange writes Toman in a symbol (Wallex: TMN)
+    max_concurrency: int = 6      # book requests in flight at once
     has_history: bool = False     # the adapter implements fetch_closes
     has_rules: bool = False       # the adapter implements load_rules
 
@@ -215,6 +216,21 @@ class BaseAdapter:
         self.rules: dict[str, OrderRule] = {}             # native symbol -> the exchange's order rule
         self._rules_loaded_at = 0.0
         self.rules_error: str | None = None
+        self.bytes_in = 0                                 # downloaded from this exchange since the start
+        self._recent_bytes: deque[tuple[float, int]] = deque()   # (monotonic time, bytes) of the last minute
+
+    def _count_bytes(self, resp: httpx.Response) -> None:
+        """What an answer cost in traffic: its body as it came over the wire (compressed, where
+        the exchange compresses) and its headers."""
+        n = resp.num_bytes_downloaded + sum(len(k) + len(v) + 4 for k, v in resp.headers.raw)
+        self.bytes_in += n
+        self._recent_bytes.append((time.monotonic(), n))
+
+    def bytes_last_minute(self) -> int:
+        now = time.monotonic()
+        while self._recent_bytes and now - self._recent_bytes[0][0] >= 60:
+            self._recent_bytes.popleft()
+        return sum(n for _, n in self._recent_bytes)
 
     async def maybe_refresh_rules(self) -> None:
         """Read the exchange's order rules at the start and every RULES_REFRESH_SECONDS after.
@@ -371,6 +387,7 @@ class BaseAdapter:
             if history:
                 self._recent_history_requests.append(time.monotonic())
             resp = await self.client.get(url, params=params or None)
+            self._count_bytes(resp)
             if resp.status_code == 429:
                 # Push back every queued request; retry once only if the wait is short.
                 delay = self._back_off(resp)
@@ -382,8 +399,54 @@ class BaseAdapter:
             return resp.json()
 
     async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
-        """Order books. `priority`: coins that must be fresh this tick (quoted / held); `reserve`:
-        requests to leave for recent-trades calls under an overall cap."""
+        """Order books, one request per market: only the markets we trade are downloaded. (The
+        exchanges' "all order books" answers hold every market they list: Wallex's is 1 MB
+        each time, and at one every 10 s that was most of the server's traffic.)
+
+        `priority`: coins that must be fresh this tick (quoted / held); `reserve`: requests to
+        leave for the trades and price-history calls. Both matter only under an overall cap
+        (`max_requests_per_minute`): then the priority markets go first, the rest by the book
+        fetched longest ago. A market whose request fails or is late is left out of this tick;
+        the others are kept."""
+        started = time.monotonic()
+        await self.maybe_refresh_status()
+        native = {c: s for c in symbols if (s := self.resolve(c, self.symbol_of))}
+        budget = self.request_budget()
+        if budget is not None:
+            budget = max(0, budget - reserve)
+        coins = self.due_first(list(native), budget, priority)
+        sem = asyncio.Semaphore(self.max_concurrency)
+
+        async def one(coin: str) -> Quote | None:
+            async with sem:
+                q = await self.fetch_book(coin, native[coin])
+            self.mark_fetched(coin)
+            return q
+
+        # Keep what finished in time instead of losing every book to the collector's timeout
+        # (half a tick; this one ends a little before it).
+        left = max(0.5, self.settings.fetch_interval_seconds * 0.45 - (time.monotonic() - started))
+        tasks = {asyncio.create_task(one(c)): c for c in coins}
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=left) if tasks else (set(), set())
+        finally:   # also on shutdown / cancel: never leave orphaned requests behind
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+        quotes, errors = [], [f"{tasks[t]}: timed out" for t in pending]
+        for t in done:
+            if t.exception() is not None:
+                errors.append(f"{tasks[t]}: {t.exception()}")
+            elif t.result():
+                quotes.append(t.result())
+        if errors and not quotes:
+            raise RuntimeError("; ".join(errors[:3]))
+        for e in errors:
+            log.warning("%s: %s", self.name, e)
+        return quotes
+
+    async def fetch_book(self, coin: str, sym: str) -> Quote | None:
+        """The order book of one market (one request); `sym` is the exchange's own symbol."""
         raise NotImplementedError
 
     async def fetch_trades(self, coin: str) -> list[Trade]:

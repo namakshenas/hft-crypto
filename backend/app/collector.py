@@ -124,12 +124,14 @@ class Collector:
                 "trade_calls": 0, "trade_errors": 0, "last_trade_error": None, "trade_requests_last_minute": 0,
                 "history_calls": 0, "history_errors": 0, "last_history_error": None,
                 "history_requests_last_minute": 0, "rules_error": None,
+                "download_bytes": 0, "download_bytes_last_minute": 0,
             }
         store = self.db if self.db is not None else MemoryStore()
         self.engine = MarketMaker(self.s, store, self.local_names)
         self.engine.history_exchanges = {a.name for a in self.adapters if a.history_rpm > 0}
         self.engine.rule_exchanges = {a.name for a in self.adapters if a.has_rules}
-        await self._refresh_rules()     # before the fills are replayed: a leftover is told by them
+        if run_loop:                    # (no requests at all without the loop: tests)
+            await self._refresh_rules() # before the fills are replayed: a leftover is told by them
         await self.engine.restore()
         if run_loop:
             self._task = asyncio.create_task(self._run(), name="collector")
@@ -194,13 +196,16 @@ class Collector:
         self.engine.rules = {(a.name, c): r for a in self.adapters if a.has_rules
                              for c in self.s.coins if (r := a.rule(c)) is not None}
         for a in self.adapters:
-            self.health[a.name]["rules_error"] = a.rules_error if a.has_rules else None
+            # also the traffic this exchange costs (Health): the server's traffic is limited
+            self.health[a.name].update(rules_error=a.rules_error if a.has_rules else None,
+                                       download_bytes=a.bytes_in,
+                                       download_bytes_last_minute=a.bytes_last_minute())
 
     async def _fetch_books(self, adapter: BaseAdapter) -> list[Quote]:
         h = self.health[adapter.name]
         priority = self.engine.priority_symbols(adapter.name)
         # leave room for their trades calls and the tick's price-history call (only an adapter
-        # with an overall request cap uses this: Bitpin, and Tabdeal in the USDT simulation)
+        # with an overall request cap, `max_requests_per_minute`, uses this)
         reserve = min(adapter.trade_budget(), len(priority) + 1) + adapter.history_budget()
         t0 = time.monotonic()
         h["last_attempt"] = now_utc()

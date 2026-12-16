@@ -246,7 +246,7 @@ class Store(Protocol):
     async def load_fills(self) -> list[dict]: ...
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
                               fees: Decimal, inventory: Decimal) -> None: ...
-    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]: ...
+    async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]: ...
     async def reset(self) -> None: ...
 
 
@@ -268,8 +268,8 @@ class MemoryStore:
     async def insert_snapshot(self, *row) -> None:
         self.snapshots.append(row)
 
-    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
-        return bucket_equity([(r[0], r[1]) for r in self.snapshots if r[0] >= since], bucket_minutes)
+    async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
+        return bucket_equity([(r[0], r[2] + r[3]) for r in self.snapshots if r[0] >= since], bucket_minutes)
 
     async def reset(self) -> None:
         self.fills.clear()

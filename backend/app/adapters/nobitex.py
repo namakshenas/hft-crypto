@@ -3,7 +3,9 @@
 
 Rate limits (apidocs.nobitex.ir): order book 300 requests/minute, recent trades 60/minute,
 price history (/market/udf/history, 1-minute candles) 60/minute.
-One call returns every order book; recent trades are one call per market (the last 20 trades).
+One order-book call per market (the all-markets answer is every market Nobitex lists: 185 KB
+each time against half a KB for one market); recent trades are one call per market (the last
+20 trades).
 """
 from __future__ import annotations
 
@@ -44,29 +46,15 @@ class NobitexAdapter(BaseAdapter):
         return {sym: OrderRule(positive(step), min_order)
                 for sym, step in (data.get("amountPrecisions") or {}).items() if sym.endswith(self.suffix)}
 
-    async def fetch(self, symbols: list[str], priority: tuple[str, ...] = (), reserve: int = 0) -> list[Quote]:
-        await self.maybe_refresh_status()
-        # One call returns the order books of every market.
-        data = await self.get_json(f"{BASE}/v3/orderbook/all")
-        ts = now_utc()
-        books = {k: v for k, v in data.items() if isinstance(v, dict)}
-        pool = set(books) if self.tradable is None else set(books) & self.tradable
-        quotes = []
-        for coin in symbols:
-            sym = self.resolve(coin, lambda c: f"{c}{self.suffix}", pool)
-            if not sym:
-                continue
-            book = books[sym]
-            q = quote_from_book(
-                exchange=self.name, symbol=coin, quote_ccy=self.quote_ccy,
-                bids=book.get("bids") or [], asks=book.get("asks") or [],
-                levels=self.settings.mm.depth_levels, ts=ts,
-                exchange_ts=ms_to_dt(book.get("lastUpdate")),
-                price_divisor=self.divisor,
-            )
-            if q:
-                quotes.append(q)
-        return quotes
+    async def fetch_book(self, coin: str, sym: str) -> Quote | None:
+        book = await self.get_json(f"{BASE}/v3/orderbook/{sym}")
+        return quote_from_book(
+            exchange=self.name, symbol=coin, quote_ccy=self.quote_ccy,
+            bids=book.get("bids") or [], asks=book.get("asks") or [],
+            levels=self.settings.mm.depth_levels, ts=now_utc(),
+            exchange_ts=ms_to_dt(book.get("lastUpdate")),
+            price_divisor=self.divisor,
+        )
 
     async def fetch_trades(self, coin: str) -> list[Trade]:
         sym = self.native.get(coin) or f"{coin}{self.suffix}"

@@ -111,7 +111,7 @@ async def test_buy_then_sell_round_trip_pays_two_maker_fees(settings):
     assert ev[0]["realized_tmn"] == expected and expected > 0
     assert m.inv_qty == 0 and m.ask is None
     t = e.totals(t2)
-    assert abs(t["equity"] - (D("400000000") + expected)) < D("1e-12")   # cash adds up (28-digit Decimal)
+    assert abs(t["equity"] - (D("200000000") + expected)) < D("1e-12")   # cash adds up (28-digit Decimal)
     assert t["realized_pnl"] == expected
     assert t["fees_paid"] == D("10000") + sell * D("0.002") and t["win_rate_pct"] == 100
 
@@ -246,7 +246,7 @@ async def test_restore_replays_fills_and_reset_clears(settings):
     assert again.cash == e.cash and again.fees_paid == e.fees_paid
     await again.reset()
     assert not store.fills and again.markets[KEY].inv_qty == 0
-    assert again.totals(t1)["equity"] == D("400000000")
+    assert again.totals(t1)["equity"] == D("200000000")
 
 
 async def test_ask_never_sells_more_than_held(settings):
@@ -1266,3 +1266,24 @@ async def test_coin_worth_the_smallest_order_is_still_sold(settings):
     await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
     assert m.inv_qty == D("1.04") and m.ask.qty == D("1.04")
     assert "leftover" not in m.status
+
+
+async def test_fills_of_an_exchange_that_was_removed_keep_their_result(settings):
+    """An exchange taken out of the app: no reset is needed. Its stored fills still count in the
+    realized PnL and in the cash, its capital no longer does, it is not quoted, and the profit
+    stored with each snapshot stays equity minus the capital."""
+    store = MemoryStore()
+    for side, price, realized in (("buy", "1000", "0"), ("sell", "1010", "10")):
+        store.fills.append({"id": len(store.fills) + 1, "ts": T0, "exchange": "oldex", "symbol": "BTC", "side": side,
+                            "price": D(price), "qty": D("5"), "notional_tmn": D(price) * 5, "fee_tmn": D("20"),
+                            "liquidity": "maker", "reason": "quote", "realized_tmn": D(realized),
+                            "inv_qty_after": D("0"), "inv_cost_after": D("0")})
+    e = MarketMaker(settings, store, ["nobitex", "wallex"])
+    await e.restore()
+    t = e.totals(T0)
+    assert t["starting_capital"] == D("200000000")
+    assert t["realized_pnl"] == D("10") and t["equity"] == D("200000010")      # 50 - 2 x 20
+    assert t["equity"] == t["starting_capital"] + t["realized_pnl"] + t["unrealized_pnl"]
+    assert set(e.exchange_balances()) == {"nobitex", "wallex"}
+    await e.on_tick({("oldex", "BTC"): q("oldex", "BTC", "1000", "1020")}, {}, T0 + timedelta(seconds=10))
+    assert e.markets[("oldex", "BTC")].bid is None and e.fill_count == 2      # never quoted again

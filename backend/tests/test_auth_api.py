@@ -56,7 +56,7 @@ def test_login_flow(client):
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
     meta = client.get("/api/meta").json()
-    assert meta["local_exchanges"] == ["nobitex", "wallex", "bitpin", "tabdeal"]
+    assert meta["local_exchanges"] == ["nobitex", "wallex"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
     assert meta["simulation"] == {"id": "tmn", "name": "Toman pairs", "quote_ccy": "TMN", "currency": "Toman"}
     assert [x["id"] for x in meta["simulations"]] == ["tmn", "usdt"]
@@ -68,12 +68,12 @@ def test_login_flow(client):
     assert mm["stop_loss_pct"] == "2" and mm["hard_stop_loss_pct"] == "4"
     assert mm["proven_min_trips"] == "3" and mm["proven_min_memory_pct"] == "0"
     assert mm["min_price_move_pct"] == "0.2" and mm["price_move_window_minutes"] == 60
-    assert exs["bitpin"]["max_quoted_markets"] == 2 and exs["bitpin"]["own_max_quoted"] is True
+    assert exs["nobitex"]["max_quoted_markets"] == 4 and exs["nobitex"]["own_max_quoted"] is True
     assert {r["exchange"] for r in meta["fee_report"]} == set(meta["local_exchanges"])
     for k in ("international_exchanges", "quote_stablecoin", "strategy"):
         assert k not in meta                    # no arbitrage settings left
     assert client.get("/api/markets").status_code == 200
-    assert client.get("/api/portfolio").json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
+    assert client.get("/api/portfolio").json()["totals"]["equity"] == "200000000"   # 4 locals x 100M (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401
 
@@ -104,7 +104,7 @@ def test_paper_reset_needs_session_and_confirm(client):
     assert client.post("/api/paper/reset").status_code == 400
     assert client.post("/api/paper/reset", data={"confirm": "RESET"}).status_code == 400   # form post
     r = client.post("/api/paper/reset", json={"confirm": "RESET"})
-    assert r.status_code == 200 and r.json()["totals"]["equity"] == "400000000"   # 4 locals x 100M (config.yaml)
+    assert r.status_code == 200 and r.json()["totals"]["equity"] == "200000000"   # 4 locals x 100M (config.yaml)
 
 
 def test_fills_export_downloads_an_xlsx(client):
@@ -124,5 +124,5 @@ def test_performance_needs_fills_before_it_gives_a_score(client):
     assert r.status_code == 200
     p = r.json()
     assert p["score"] is None and p["band"] is None and p["fills"] == 0
-    assert p["starting_capital"] == "400000000" and p["net_pnl"] == "0"
+    assert p["starting_capital"] == "200000000" and p["net_pnl"] == "0"
     assert [x["key"] for x in p["ratings"]] == ["return_per_day_pct", "profit_factor", "sharpe", "max_drawdown_pct"]

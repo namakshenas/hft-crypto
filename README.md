@@ -1,6 +1,6 @@
 # depocrypt
 
-Paper market making on Iranian exchanges (Nobitex, Wallex, Tabdeal by default; Bitpin optional). Every market is one
+Paper market making on Iranian exchanges (Nobitex and Wallex). Every market is one
 coin on one exchange, run on its own: the app rests a paper bid and ask one price step inside that
 market's best bid and ask, fills them from the market's own recent trades, and earns the gap after
 maker fees. Only that market's own order book and trades are used: no arbitrage, no comparison
@@ -46,7 +46,7 @@ build cache afterwards, rotates container logs and caps the system journal at 20
 
 - `.env`: exchange and coin lists, DB, login. Change a list and restart. Nothing else is needed.
 - `backend/config.yaml`: fees, symbol mapping, request budgets per exchange, market-making thresholds (`mm:`).
-  **Fees are placeholders: check your maker/taker fee on each exchange before trusting the numbers.**
+  Fees are each exchange's own table for a basic user (level 1), per quote currency.
   A market needs a gap of at least 2 maker fees + the edge to be quoted: `min_edge_pct`, rising per
   exchange up to `adaptive_edge_max_pct` after its own forced exits. Every value in effect is
   listed, with what it does, on the app's Settings page.

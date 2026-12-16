@@ -93,10 +93,10 @@ def test_performance_score_from_fixed_numbers():
     now = T0 + timedelta(hours=24)
     totals = {"starting_capital": START, "equity": START + 150_000, "realized_pnl": D("150000"),
               "unrealized_pnl": D("0"), "fees_paid": D("240000")}
-    # the equity fell 500,000 from its high of 100.2M on the way; an older row from before the
-    # first fill (another simulation) is ignored
-    eq = [(T0 - timedelta(days=3), D("50000000")), (T0 + timedelta(hours=1), D("100200000")),
-          (T0 + timedelta(hours=2), D("99700000")), (T0 + timedelta(hours=3), D("100150000"))]
+    # the profit fell 500,000 from its high of +200,000 on the way (equity 100.2M -> 99.7M); an
+    # older row from before the first fill (another simulation) is ignored
+    eq = [(T0 - timedelta(days=3), D("-50000000")), (T0 + timedelta(hours=1), D("200000")),
+          (T0 + timedelta(hours=2), D("-300000")), (T0 + timedelta(hours=3), D("150000"))]
     p = performance(fills, eq, totals, now)
     assert p["started_at"] == T0 and p["hours"] == 24
     assert p["net_pnl"] == 150000 and p["return_pct"] == D("0.15") and p["return_per_day_pct"] == D("0.15")
@@ -127,7 +127,7 @@ def test_losing_run_is_poor_and_too_little_data_gives_no_score():
     assert {x["key"]: x["rating"] for x in p["ratings"]}["return_per_day_pct"] == 0
     # no fills at all: nothing to rate
     flat = {"starting_capital": START, "equity": START, "realized_pnl": D("0"), "unrealized_pnl": D("0"), "fees_paid": D("0")}
-    p = performance([], [(T0, START)], flat, now)
+    p = performance([], [(T0, D(0))], flat, now)
     assert p["score"] is None and p["band"] is None and p["started_at"] is None and p["round_trips"]["count"] == 0
     # winners only: the profit factor has nothing to divide by and is rated 100
     p = performance(many_trips(12, 0), [], {**totals, "equity": START + 240_000, "realized_pnl": D("240000")}, now)
@@ -149,3 +149,18 @@ def test_a_soft_stop_sale_is_its_own_ending_and_a_forced_exit():
     trips, _ = round_trips(fills)
     assert [t["ending"] for t in trips] == ["soft stop: sold by our ask below break-even", "stop loss: sold at market"]
     assert all(t["forced"] for t in trips)
+
+
+def test_removing_an_exchange_is_not_read_as_a_loss():
+    """The run started with 300M on three exchanges; one was removed later, so the capital in
+    use is 200M. The history is the profit of then on today's capital: no fall of 100M."""
+    fills = many_trips(9, 3)
+    now = T0 + timedelta(hours=24)
+    totals = {"starting_capital": D("200000000"), "equity": D("200150000"), "realized_pnl": D("150000"),
+              "unrealized_pnl": D("0"), "fees_paid": D("240000")}
+    pnl = [(T0 + timedelta(hours=h), D(v)) for h, v in ((1, "200000"), (2, "-300000"), (3, "150000"))]
+    p = performance(fills, pnl, totals, now)
+    assert p["starting_capital"] == D("200000000") and p["net_pnl"] == 150000
+    assert p["max_drawdown_tmn"] == 500000                              # the real fall, nothing more
+    assert p["max_drawdown_pct"] == D("500000") / D("200200000") * 100
+    assert p["return_pct"] == D("0.075")                                # on the capital in use now

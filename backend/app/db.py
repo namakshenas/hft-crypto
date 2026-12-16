@@ -130,15 +130,17 @@ class Database:
                 ts, equity, realized, unrealized, fees, inventory,
             )
 
-    async def load_equity(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
-        """The last equity of every `bucket_minutes` bucket from `since` on, oldest first."""
+    async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
+        """The last profit (realized + unrealized) of every `bucket_minutes` bucket from `since`
+        on, oldest first. The profit, not the stored equity: the equity also holds the capital
+        of then, which changes when an exchange is removed (see performance.py)."""
         async with self.pool.acquire() as con:
             rows = await con.fetch(
-                "SELECT time_bucket($1::interval, ts) AS bucket, last(equity_tmn, ts) AS equity"
+                "SELECT time_bucket($1::interval, ts) AS bucket, last(realized_tmn + unrealized_tmn, ts) AS pnl"
                 " FROM equity_snapshots WHERE ts >= $2 GROUP BY bucket ORDER BY bucket",
                 timedelta(minutes=bucket_minutes), since,
             )
-        return [(r["bucket"], r["equity"]) for r in rows]
+        return [(r["bucket"], r["pnl"]) for r in rows]
 
     async def reset(self) -> None:
         """Delete all paper-trading data (fills + equity snapshots). Market data is kept."""

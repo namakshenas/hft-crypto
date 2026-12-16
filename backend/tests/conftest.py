@@ -7,7 +7,7 @@ import pytest
 
 # Deterministic env before any app import (env wins over the root .env).
 os.environ.update({
-    "LOCAL_EXCHANGES": "nobitex,wallex,bitpin,tabdeal",
+    "LOCAL_EXCHANGES": "nobitex,wallex",
     "COINS": "BTC,ETH,GRAM",
     "DATABASE_URL": "memory://",
     "COLLECTOR_ENABLED": "false",
@@ -53,8 +53,6 @@ TEST_CONFIG = textwrap.dedent("""
     exchanges:
       nobitex: {fees: {maker: 0.002, taker: 0.0025}, trade_requests_per_minute: 36, max_quoted_markets: 2}
       wallex:  {fees: {maker: 0.002, taker: 0.0025}}
-      bitpin:  {fees: {maker: 0.002, taker: 0.0025}, max_requests_per_minute: 48, trade_requests_per_minute: 18}
-      tabdeal: {fees: {maker: 0.002, taker: 0.0025}, symbol_map: {GRAM: TON}}
 """)
 
 

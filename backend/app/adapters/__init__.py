@@ -7,9 +7,7 @@ import httpx
 
 from ..config import Settings
 from .base import BaseAdapter, Quote, Trade
-from .bitpin import BitpinAdapter
 from .nobitex import NobitexAdapter
-from .tabdeal import TabdealAdapter
 from .wallex import WallexAdapter
 
 log = logging.getLogger(__name__)
@@ -17,8 +15,6 @@ log = logging.getLogger(__name__)
 LOCAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     "nobitex": NobitexAdapter,
     "wallex": WallexAdapter,
-    "bitpin": BitpinAdapter,
-    "tabdeal": TabdealAdapter,
 }
 
 

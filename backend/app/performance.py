@@ -149,13 +149,19 @@ def _group(trips: list[dict], *fields: str) -> list[dict]:
     return [{**dict(zip(fields, k)), **trip_stats(v)} for k, v in groups.items()]
 
 
-def performance(fills: list[dict], equity: list[tuple[datetime, Decimal]], totals: dict, now: datetime) -> dict:
-    """`fills`: every stored fill, oldest first. `equity`: (time, equity) points, oldest first.
-    `totals`: MarketMaker.totals() (starting capital, equity now, realized, unrealized, fees).
-    Everything is measured from the first fill: before it the equity is the starting capital."""
+def performance(fills: list[dict], pnl: list[tuple[datetime, Decimal]], totals: dict, now: datetime) -> dict:
+    """`fills`: every stored fill, oldest first. `pnl`: (time, profit since the start = realized +
+    unrealized) points, oldest first. `totals`: MarketMaker.totals() (starting capital, equity
+    now, realized, unrealized, fees).
+    Everything is measured from the first fill: before it the equity is the starting capital.
+
+    The equity history is the profit history on top of the capital in use NOW. So a change of
+    the capital (an exchange removed from the list, another amount per exchange) is not read as
+    a loss or a gain: the stored equity itself would step down by the capital taken out."""
     start = totals["starting_capital"]
     started_at = fills[0]["ts"] if fills else None
-    equity = [p for p in equity if started_at is not None and p[0] >= started_at] + [(now, totals["equity"])]
+    equity = [(ts, start + p) for ts, p in pnl if started_at is not None and ts >= started_at]
+    equity.append((now, start + totals["realized_pnl"] + totals["unrealized_pnl"]))
     hours = Decimal(str((now - started_at).total_seconds())) / 3600 if started_at else ZERO
     net = totals["equity"] - start
     ret = net / start * HUNDRED if start else None
@@ -219,7 +225,7 @@ def performance(fills: list[dict], equity: list[tuple[datetime, Decimal]], total
 
 
 def bucket_equity(points: list[tuple[datetime, Decimal]], minutes: int) -> list[tuple[datetime, Decimal]]:
-    """The last equity of every `minutes` bucket (what the database query returns)."""
+    """The last value of every `minutes` bucket (what the database query returns)."""
     size = timedelta(minutes=minutes).total_seconds()
     out: dict[int, tuple[datetime, Decimal]] = {}
     for ts, e in points:

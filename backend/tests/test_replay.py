@@ -37,14 +37,15 @@ def test_stored_book_gives_back_the_stored_imbalance_and_the_price_step():
 def test_ticks_split_when_a_market_comes_up_again(tmp_path):
     write(tmp_path / "quotes.csv.gz", QUOTES, [
         [T0, "nobitex", "BTC", 100, 102, 1, 1, 0], [T0 + 0.2, "wallex", "BTC", 100, 102, 1, 1, 0],
-        [T0 + 6, "tabdeal", "BTC", 100, 102, 1, 1, 0],          # a slow exchange: still the first tick
+        [T0 + 6, "wallex", "ETH", 100, 102, 1, 1, 0],           # a slow answer: still the first tick
+        [T0 + 7, "oldex", "BTC", 100, 102, 1, 1, 0],          # an exchange the app no longer has: left out
         [T0 + 10, "nobitex", "BTC", 101, 103, 1, 1, 0], [T0 + 10.2, "wallex", "BTC", 101, 103, 1, 1, 0],
         [T0 + 25, "wallex", "BTC", 101, 103, 1, 1, 0],          # nobitex missed a tick
     ])
     d = Data.load(tmp_path)
     ticks = list(d.ticks())
     assert [(t, len(qs)) for t, qs in ticks] == [(T0 + 6, 3), (T0 + 10.2, 2), (T0 + 25, 1)]
-    assert d.exchanges == ["nobitex", "tabdeal", "wallex"] and d.coins == ["BTC"]
+    assert d.exchanges == ["nobitex", "wallex"] and d.coins == ["BTC", "ETH"]
     assert [len(qs) for _, qs in d.ticks(start=T0 + 9)] == [2, 1]
     assert [len(qs) for _, qs in d.ticks(end=T0 + 9)] == [3]
 

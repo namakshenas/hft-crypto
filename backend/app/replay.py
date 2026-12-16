@@ -46,6 +46,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterator
 
+from .adapters import LOCAL_ADAPTERS
 from .adapters.base import Quote, Trade
 from .book import HUNDRED, ZERO, is_fresh
 from .config import BACKEND_DIR, Settings, load_settings
@@ -54,7 +55,7 @@ from .performance import round_trips, trip_stats
 
 DATA_DIR = BACKEND_DIR / "replay_data"
 TICK_SPAN = 9.0             # one tick's books arrive within this many seconds (ticks are 10 s apart)
-TRADE_LIST = {"nobitex": 20, "wallex": 50, "tabdeal": 100, "bitpin": 50}   # length of each exchange's list
+TRADE_LIST = {"nobitex": 20, "wallex": 50}   # length of each exchange's recent-trades list
 STATUS_EVERY = 6            # the markets' statuses are counted every 6th tick (once a minute)
 MATCH_SECONDS = 120         # --compare: a replayed buy "matches" a real one this close in time
 USER_AGENT = "TraderBot/paper-market-maker-1.0 (read-only public market data)"   # as the collector sends
@@ -133,6 +134,9 @@ class Data:
                 d.last_ts = float(r["ts"])
                 d.first_ts = d.first_ts or d.last_ts
         d.steps = {k: Decimal(1).scaleb(e) for k, e in exps.items()}
+        # Books stored for an exchange the app no longer has (no adapter, no fees in config.yaml)
+        # are left out: it could only be replayed with made-up fees.
+        exps = {k: e for k, e in exps.items() if k[0] in LOCAL_ADAPTERS}
         d.exchanges = sorted({k[0] for k in exps})
         d.coins = sorted({k[1] for k in exps})
         if (folder / "trades.csv.gz").exists():
@@ -151,12 +155,13 @@ class Data:
         up a second time (each market has one book a tick) or after `TICK_SPAN` seconds."""
         seen: dict[Key, Quote] = {}
         first = last = 0.0
+        keep = set(self.exchanges)
         with _open(self.quotes_path) as fh:
             rows = csv.reader(fh)
             next(rows)                                  # header
             for ts_s, ex, sym, bid, ask, bid_qty, ask_qty, imb in rows:
                 ts = float(ts_s)
-                if start is not None and ts < start:
+                if (keep and ex not in keep) or (start is not None and ts < start):
                     continue
                 if end is not None and ts > end:
                     break

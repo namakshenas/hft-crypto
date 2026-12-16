@@ -246,8 +246,8 @@ async def performance_view():
     engine = collector().engine
     now = datetime.now(timezone.utc)
     fills = await engine.store.load_fills()
-    equity = await engine.store.load_equity(fills[0]["ts"], EQUITY_BUCKET_MINUTES) if fills else []
-    result = await asyncio.to_thread(performance, fills, equity, engine.totals(now), now)
+    pnl = await engine.store.load_pnl(fills[0]["ts"], EQUITY_BUCKET_MINUTES) if fills else []
+    result = await asyncio.to_thread(performance, fills, pnl, engine.totals(now), now)
     return json_response(result)
 
 

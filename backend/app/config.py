@@ -218,7 +218,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
     cfg = merge(cfg, {k: v for k, v in sims[sim].items() if k not in SIMULATION_KEYS})
     quote_of = {k: str(v.get("quote") or TMN).upper() for k, v in sims.items()}
 
-    locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex,tabdeal")
+    locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex")
     coins = [c.upper() for c in _csv("COINS", "BTC,ETH")]
 
     exchanges: dict[str, ExchangeConfig] = {}

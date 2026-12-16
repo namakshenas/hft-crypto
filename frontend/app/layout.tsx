@@ -6,7 +6,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "depocrypt",
-  description: "depocrypt: paper market making on local exchanges",
+  description: "depocrypt: a high-frequency crypto trading engine",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

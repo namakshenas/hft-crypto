@@ -1,20 +1,18 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
-// "bot-trading" is kept on one line, so the headline never breaks at its hyphen
-const TAGLINE = <>the real high frequency trading crypto <span className="whitespace-nowrap">bot-trading</span></>;
-
-const FACTS = [
-  { value: "10 s", label: "every book and trade list fetched again" },
-  { value: "1 × 1", label: "one coin on one exchange: every market on its own" },
-  { value: "0", label: "real orders: paper money only" },
-];
+// "a high-frequency" is kept on one line: the headline never breaks at the hyphen or leaves the "a" behind
+const TAGLINE = (
+  <>
+    <span className="text-zinc-50">depocrypt:</span> <span className="whitespace-nowrap">a high-frequency</span> crypto trading engine
+  </>
+);
 
 // A still picture of the Markets page bar chart: captured gap ÷ gap needed, best first.
 const COLUMNS = 20;
@@ -25,7 +23,8 @@ function Bars() {
   return (
     <div className="flex flex-col gap-1.5" aria-hidden="true">
       {BARS.map((lit, row) => (
-        <div key={row} className="flex gap-[3px] sm:gap-1">
+        // phones show the first four rows: the dark band stays short and the login stays on screen
+        <div key={row} className={cn("gap-[3px] sm:gap-1", row < 4 ? "flex" : "hidden md:flex")}>
           {Array.from({ length: COLUMNS }, (_, col) => (
             <span
               key={col}
@@ -42,12 +41,21 @@ function Bars() {
   );
 }
 
+const FIELD = "h-11 text-base md:h-8 md:text-sm";
+
 function LoginForm() {
   const params = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const first = useRef<HTMLInputElement>(null);
+
+  // The cursor starts in the username field only where there is a mouse: on a phone, focusing a
+  // field opens the keyboard over half the page before the visitor has seen it.
+  useEffect(() => {
+    if (window.matchMedia("(pointer: fine)").matches) first.current?.focus();
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -76,52 +84,42 @@ function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit} className="flex w-full max-w-xs flex-col gap-4">
+    // Fields and button are 44 px tall with 16 px text on phones: easy to hit, and iOS does not
+    // zoom the page when a field with text that large is focused.
+    <form onSubmit={submit} className="flex w-full max-w-sm flex-col gap-5 md:max-w-xs md:gap-4">
       <div className="flex flex-col gap-2">
         <Label htmlFor="username">Username</Label>
-        <Input id="username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus />
+        <Input ref={first} id="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={FIELD} value={username} onChange={(e) => setUsername(e.target.value)} required />
       </div>
       <div className="flex flex-col gap-2">
         <Label htmlFor="password">Password</Label>
-        <Input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <Input id="password" type="password" autoComplete="current-password" className={FIELD} value={password} onChange={(e) => setPassword(e.target.value)} required />
       </div>
       {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
-      <Button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
+      <Button type="submit" disabled={busy} className={FIELD}>{busy ? "Signing in…" : "Sign in"}</Button>
     </form>
   );
 }
 
-/** A small landing page: the login on the left, what depocrypt is on the right (below it under 768 px). */
+/** A small landing page in two halves: the login on the left, the name and what it is on the right.
+ *  Under 768 px the dark half is a short band on top and the login sits right below it, so the
+ *  whole page fits a phone screen without scrolling. */
 export default function LoginPage() {
   return (
-    <main className="grid min-h-screen md:grid-cols-2">
-      <section className="flex min-h-[85svh] flex-col p-6 sm:p-10 md:min-h-0">
-        <div className="text-lg font-semibold tracking-tight">depocrypt</div>
-        <div className="flex flex-1 items-center justify-center py-10">
+    <main className="flex min-h-svh flex-col md:grid md:grid-cols-2">
+      <section className="flex flex-col justify-center gap-6 bg-zinc-950 px-6 py-8 sm:px-10 md:order-last md:gap-10 md:py-10 xl:p-16">
+        <h1 className="max-w-md text-2xl leading-tight text-balance font-semibold tracking-tight text-zinc-400 sm:text-3xl md:text-4xl md:leading-tight">{TAGLINE}</h1>
+        <Bars />
+      </section>
+
+      <section className="flex flex-1 flex-col px-6 py-8 sm:p-10">
+        <div className="hidden text-lg font-semibold tracking-tight md:block">depocrypt</div>
+        <div className="flex flex-1 items-start justify-center md:items-center md:py-10">
           <Suspense>
             <LoginForm />
           </Suspense>
         </div>
-        <div className="text-xs text-muted-foreground">Paper money only. No real orders are placed.</div>
-      </section>
-
-      <section className="flex flex-col justify-center gap-10 bg-zinc-950 p-6 text-zinc-50 sm:p-10 xl:p-16">
-        <div className="max-w-md space-y-4">
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{TAGLINE}</h1>
-          <p className="text-sm leading-relaxed text-zinc-400">
-            Paper market making on local exchanges. A bid and an ask rest one price step inside each market&apos;s own best
-            bid and ask; when both fill, the gap is the profit.
-          </p>
-        </div>
-        <Bars />
-        <dl className="grid max-w-md gap-5 sm:grid-cols-3">
-          {FACTS.map((f) => (
-            <div key={f.value} className="space-y-1">
-              <dt className="font-mono text-2xl font-semibold tabular-nums">{f.value}</dt>
-              <dd className="text-xs leading-snug text-zinc-400">{f.label}</dd>
-            </div>
-          ))}
-        </dl>
+        <div className="pt-8 text-center text-xs text-muted-foreground md:text-left">Paper money only. No real orders are placed.</div>
       </section>
     </main>
   );

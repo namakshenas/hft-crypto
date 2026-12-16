@@ -31,9 +31,11 @@ export function Stat({ label, value, sub, valueClass }: { label: string; value: 
   );
 }
 
-export function Section({ title, description, action, children }: { title: string; description?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) {
+/** `bare`: no frame and no padding of its own, for a section whose table already draws a frame
+ *  (a box inside a box otherwise). */
+export function Section({ title, description, action, bare, children }: { title: string; description?: React.ReactNode; action?: React.ReactNode; bare?: boolean; children: React.ReactNode }) {
   return (
-    <Card>
+    <Card className={bare ? "overflow-visible rounded-none bg-transparent py-0 ring-0 [--card-spacing:--spacing(0)] [&>[data-slot=card-header]]:pb-3" : undefined}>
       <CardHeader className="flex flex-row items-start justify-between gap-4">
         <CardTitle className="flex items-center gap-1.5">
           {title}

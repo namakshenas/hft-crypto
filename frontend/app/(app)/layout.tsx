@@ -1,11 +1,14 @@
-import { AppHeader } from "@/components/app-header";
+import { cookies } from "next/headers";
+import { AppShell } from "@/components/app-shell";
 import { LiveProvider } from "@/components/live-provider";
+import { SIDEBAR_COOKIE } from "@/lib/sim";
 
-export default function AppLayout({ children }: { children: React.ReactNode }) {
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  // read here, so the first paint already has the sidebar at the width the user left it
+  const collapsed = (await cookies()).get(SIDEBAR_COOKIE)?.value === "collapsed";
   return (
     <LiveProvider>
-      <AppHeader />
-      <main className="mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-4">{children}</main>
+      <AppShell collapsed={collapsed}>{children}</AppShell>
     </LiveProvider>
   );
 }

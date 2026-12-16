@@ -50,6 +50,7 @@ export default function LivePricesPage() {
         info={<>{ccyName()} pairs. Each coin on each exchange is its own market; nothing is compared across exchanges. Updates every {meta.fetch_interval_seconds} s.</>}
       />
       <Section
+        bare
         title="Order books"
         description={<>Best bid (top) and ask (bottom), the book&apos;s own gap (green when it is at least the gap a quote needs on that exchange: 2 maker fees + the edge in effect there now), and its imbalance over the top {meta.mm.imbalance_levels} levels (+1 all buyers, −1 all sellers).</>}
       >

@@ -252,3 +252,15 @@ def test_the_smallest_sell_is_5_usdt_in_the_usdt_simulation_only(monkeypatch, tm
     p = tmp_path / "config.yaml"
     p.write_text("mm: {order_size_tmn: 20, min_sell_tmn: 50}\n")
     assert load_settings(p).mm.min_sell_tmn == D("10")
+
+
+def test_the_usdt_simulation_holds_coin_60_and_120_minutes(monkeypatch):
+    """The user's choice (20 Dec 2026), from a replay of the USDT simulation's own data. The Toman
+    simulation keeps the limits of `mm:`."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SIMULATION", "usdt")
+    mm = load_settings().mm
+    assert (mm.inventory_max_hold_minutes, mm.inventory_hard_exit_minutes) == (60, 120)
+    monkeypatch.setenv("SIMULATION", "tmn")
+    mm = load_settings().mm
+    assert (mm.inventory_max_hold_minutes, mm.inventory_hard_exit_minutes) == (30, 60)

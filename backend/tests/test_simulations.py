@@ -47,7 +47,7 @@ def test_the_usdt_simulation_has_its_own_sizes_budgets_and_database(monkeypatch)
     monkeypatch.setenv("SIMULATION", "usdt")
     s = load_settings()
     assert (s.simulation, s.simulation_name, s.quote_ccy, s.currency) == ("usdt", "USDT pairs", "USDT", "USDT")
-    assert s.mm.order_size_tmn == D("20") and s.mm.max_inventory_tmn == D("20") and s.mm.min_buy_tmn == D("10")
+    assert s.mm.order_size_tmn == D("20") and s.mm.max_inventory_tmn == D("20") and s.mm.min_buy_tmn == D("5")
     assert s.capital_for("wallex") == D("300")
     assert s.database_url == first.database_url + "_usdt"
     assert s.tick_offset_seconds == 5
@@ -264,3 +264,16 @@ def test_the_usdt_simulation_holds_coin_60_and_120_minutes(monkeypatch):
     monkeypatch.setenv("SIMULATION", "tmn")
     mm = load_settings().mm
     assert (mm.inventory_max_hold_minutes, mm.inventory_hard_exit_minutes) == (30, 60)
+
+
+def test_the_usdt_simulation_trades_more_often(monkeypatch):
+    """The user's choice (20 Dec 2026): a market needs 0.25 trades a minute and a bid fills from
+    5 USDT of trades. The Toman simulation keeps the values of `mm:`."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SIMULATION", "usdt")
+    mm = load_settings().mm
+    assert (mm.min_trades_per_minute, mm.min_buy_tmn) == (D("0.25"), D("5"))
+    assert mm.min_buy_tmn <= mm.order_size_tmn / 2      # a bid is never under half an order anyway
+    monkeypatch.setenv("SIMULATION", "tmn")
+    mm = load_settings().mm
+    assert (mm.min_trades_per_minute, mm.min_buy_tmn) == (D("0.5"), D("500000"))

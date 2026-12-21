@@ -112,6 +112,8 @@ class MMConfig:
     proven_min_memory_pct: Decimal = Decimal("0")      # ... and bid only while the memory is above this
     min_price_move_pct: Decimal = Decimal("0.25")      # lively markets: no bid when its price moved less a minute (0 = off)
     price_move_window_minutes: int = 60                # ... measured over this many 1-minute candles
+    max_bid_drop_pct: Decimal = Decimal("0")           # steady bids: no bid after its best bid fell this far in a minute (0 = off)
+    bid_drop_block_hours: Decimal = Decimal("6")       # ... for this long
 
 
 @dataclass(frozen=True)
@@ -290,6 +292,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         proven_min_memory_pct=D(m.get("proven_min_memory_pct", "0")),
         min_price_move_pct=max(D(0), D(m.get("min_price_move_pct", "0.25"))),
         price_move_window_minutes=max(10, int(m.get("price_move_window_minutes", 60))),
+        max_bid_drop_pct=max(D(0), D(m.get("max_bid_drop_pct", "0"))),
+        bid_drop_block_hours=min(D(24), max(D(0), D(m.get("bid_drop_block_hours", "6")))),
     )
 
     user = os.getenv("POSTGRES_USER", "arb")

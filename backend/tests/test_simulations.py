@@ -252,3 +252,17 @@ def test_the_smallest_sell_is_5_usdt_in_the_usdt_simulation_only(monkeypatch, tm
     p = tmp_path / "config.yaml"
     p.write_text("mm: {order_size_tmn: 20, min_sell_tmn: 50}\n")
     assert load_settings(p).mm.min_sell_tmn == D("10")
+
+
+def test_steady_bids_are_on_in_the_usdt_simulation_only(monkeypatch, tmp_path):
+    """The user's choice (21 Dec 2026): no new bid for 6 hours after a market's best bid fell more
+    than 4% under its level of the minute before. Off on the Toman pairs."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SIMULATION", "usdt")
+    mm = load_settings().mm
+    assert (mm.max_bid_drop_pct, mm.bid_drop_block_hours) == (D("4"), D("6"))
+    monkeypatch.setenv("SIMULATION", "tmn")
+    assert load_settings().mm.max_bid_drop_pct == 0
+    p = tmp_path / "config.yaml"                         # the startup query is bounded: at most a day
+    p.write_text("mm: {max_bid_drop_pct: 4, bid_drop_block_hours: 100}\n")
+    assert load_settings(p).mm.bid_drop_block_hours == D("24")

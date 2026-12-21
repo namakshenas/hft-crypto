@@ -121,6 +121,15 @@ class Database:
             rows = await con.fetch(f"SELECT id, {', '.join(FILL_COLUMNS)} FROM mm_fills ORDER BY id")
         return [dict(r) for r in rows]
 
+    async def load_bids(self, hours: Decimal) -> list[tuple[datetime, str, str, Decimal]]:
+        """The best bid of every stored book of the last `hours`, oldest first (the steady-bid
+        check is rebuilt from them at startup)."""
+        async with self.pool.acquire() as con:
+            rows = await con.fetch("SELECT ts, exchange, symbol, bid FROM quotes"
+                                   " WHERE ts > now() - make_interval(secs => $1) ORDER BY ts",
+                                   float(hours) * 3600)
+        return [(r["ts"], r["exchange"], r["symbol"], r["bid"]) for r in rows]
+
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
                               fees: Decimal, inventory: Decimal) -> None:
         async with self.pool.acquire() as con:

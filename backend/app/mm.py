@@ -29,6 +29,8 @@ Every tick (10 s), per market:
    - no bid on a thin bid side: when selling one order straight back into the current bids
      would bring an average price more than `max_exit_drop_pct` below our bid (the stop loss
      and the mark walk those same bids, so such a buy would start out as a loss);
+   - no bid for `bid_drop_block_hours` after the market's best bid suddenly fell more than
+     `max_bid_drop_pct` under its own level of the minute before (steady bids, `_note_bid`);
    - no buy smaller than `min_buy_tmn`: no bid for less, and a bid fills from trades only when
      they add up to at least that much (a book that traded through it fills it in full);
    - any market holding coin gets an ask to sell it, never below break-even (cost + buy fees +
@@ -73,6 +75,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from statistics import median
 from typing import Protocol
 
 from .adapters.base import OrderRule, Quote, Trade
@@ -89,6 +92,9 @@ FULL_LIST = 20            # a recent-trades list this long may not reach back to
 FLOW_MIN_TRADES = 4       # fewer trades with a known side say nothing about who dominates
 MOVE_REFRESH_SECONDS = 60     # a market's price move is measured again once a new candle can exist
 MOVE_MAX_AGE_SECONDS = 600    # a measure older than this is forgotten (then: not measured, no bid)
+BID_LEVEL_TICKS = 6           # steady bids: a market's bid level = the median of its last 6 best bids
+BID_LEVEL_SECONDS = 90        # ... of the last minute and a half (6 ticks, one may be late)
+BID_LEVEL_MIN = 3             # ... and at least this many of them, else nothing is judged
 
 
 @dataclass
@@ -140,6 +146,10 @@ class Market:
     trades_error: str | None = None
     cooldown_until: datetime | None = None   # no new bid before this (after a forced market exit)
     cooldown_reason: str | None = None
+    # steady bids (see `MarketMaker._note_bid`): its last best bids, and its last sudden drop
+    bids: deque = field(default_factory=lambda: deque(maxlen=BID_LEVEL_TICKS))
+    drop_pct: Decimal | None = None   # how far the best bid fell under its level of the minute before
+    drop_until: datetime | None = None    # no new bid before this
     stop_ticks: int = 0               # ticks in a row (with a fresh book) at or under the soft stop
     hard_ticks: int = 0               # ... at or under the hard stop
     # memory of its own finished round trips (see `MarketMaker.learned_pct`)
@@ -244,6 +254,7 @@ def price_move_pct(closes: list[tuple[int, Decimal]], now_ts: float, window_minu
 class Store(Protocol):
     async def insert_fill(self, fill: Fill) -> int: ...
     async def load_fills(self) -> list[dict]: ...
+    async def load_bids(self, hours: Decimal) -> list[tuple[datetime, str, str, Decimal]]: ...
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
                               fees: Decimal, inventory: Decimal) -> None: ...
     async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]: ...
@@ -264,6 +275,9 @@ class MemoryStore:
 
     async def load_fills(self) -> list[dict]:
         return list(self.fills)
+
+    async def load_bids(self, hours: Decimal) -> list[tuple[datetime, str, str, Decimal]]:
+        return []
 
     async def insert_snapshot(self, *row) -> None:
         self.snapshots.append(row)
@@ -331,6 +345,17 @@ class MarketMaker:
             self.recent_fills.appendleft(r)
         if rows:
             log.info("Restored %d fills", len(rows))
+        mm = self.s.mm
+        if mm.max_bid_drop_pct > 0 and mm.bid_drop_block_hours > 0:
+            # steady bids: a market whose bid collapsed before the restart stays without a bid
+            for ts, ex, symbol, bid in await self.store.load_bids(mm.bid_drop_block_hours):
+                m = self.markets.get((ex, symbol))
+                if m is not None:
+                    self._note_bid(m, bid, ts)
+            held = [m for m in self.markets.values() if m.drop_until is not None]
+            if held:
+                log.info("Steady bids: %d markets restored without a bid: %s", len(held),
+                         ", ".join(f"{m.exchange} {m.symbol}" for m in held))
 
     async def reset(self) -> None:
         await self.store.reset()
@@ -474,6 +499,26 @@ class MarketMaker:
         for m in self.markets.values():     # a price move measured too long ago says nothing
             if m.move_at is not None and (now - m.move_at).total_seconds() > MOVE_MAX_AGE_SECONDS:
                 m.move_pct = m.move_at = None
+            if m.drop_until is not None and now >= m.drop_until:    # its bid has held long enough
+                m.drop_until = m.drop_pct = None
+
+    # ------------------------------------------------------------------ steady bids
+    def _note_bid(self, m: Market, bid: Decimal, ts: datetime) -> None:
+        """Steady bids: a market whose best bid suddenly falls far under its own level of the
+        minute before (the median of its last best bids) gets no new bid for
+        `bid_drop_block_hours`. Some books do this many times a day: one maker's bid vanishes for
+        a few seconds and the next one is far below. Coin held then looks like a large loss and
+        the hard stop sells it at that price. Only new bids are held back, never a sale."""
+        mm = self.s.mm
+        if mm.max_bid_drop_pct > 0 and mm.bid_drop_block_hours > 0 and bid > 0:
+            recent = [b for t, b in m.bids if (ts - t).total_seconds() <= BID_LEVEL_SECONDS]
+            if len(recent) >= BID_LEVEL_MIN:
+                level = median(recent)
+                fell = (level - bid) / level * HUNDRED
+                if fell > mm.max_bid_drop_pct:
+                    m.drop_pct = fell
+                    m.drop_until = ts + timedelta(seconds=float(mm.bid_drop_block_hours) * 3600)
+        m.bids.append((ts, bid))
 
     # ------------------------------------------------------------------ lively markets
     def move_applies(self, ex: str) -> bool:
@@ -536,6 +581,9 @@ class MarketMaker:
         e.exit_drop_pct = (b - fill_for_qty(q.bid_levels, mm.order_size_tmn / b, q.bid)) / b * HUNDRED
         if e.spread_pct > mm.max_spread_pct:
             e.reason = f"gap wider than {mm.max_spread_pct}% (dead market)"
+        elif m.drop_until is not None:
+            e.reason = (f"bid collapsed: its best bid fell {m.drop_pct:.1f}% under its level of the minute before "
+                        f"(limit {mm.max_bid_drop_pct}%); no new bid until {m.drop_until:%d %b %H:%M} UTC")
         elif e.off:
             e.reason = (f"switched off: its round trips averaged {e.learned_pct:+.2f}% (must be above "
                         f"{mm.proven_min_memory_pct}% after {mm.proven_min_trips} round trips); tried again as they fade")
@@ -631,6 +679,8 @@ class MarketMaker:
             q = books.get(m.key)
             got = trades.get(m.key)
             m.trades_error = errors.get(m.key)
+            if q is not None:
+                self._note_bid(m, q.bid, now)
             new: list[Trade] = []
             if got is not None:
                 first_fetch = not m.seen

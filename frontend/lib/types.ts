@@ -53,6 +53,8 @@ export interface Meta {
     proven_min_memory_pct: Dec;      // ... and bid only while the memory is above this
     min_price_move_pct: Dec;         // lively markets: no bid when its price moved less a minute (0 = off)
     price_move_window_minutes: number;
+    max_bid_drop_pct: Dec;           // steady bids: no bid after its best bid fell this far in a minute (0 = off)
+    bid_drop_block_hours: Dec;       // ... for this long
   };
 }
 

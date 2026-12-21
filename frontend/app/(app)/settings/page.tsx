@@ -96,6 +96,12 @@ function sections(m: Meta) {
         : "Off: a market is bid whatever its price did before. Above 0, a market gets a new bid only while the typical change of its own price from one minute to the next is at least this." },
     { label: "Price move window", key: "mm.price_move_window_minutes", value: `${mm.price_move_window_minutes} min`,
       help: "How far back the lively market check looks. Each market is measured again about every 2 minutes; a measure older than 10 minutes is forgotten (then: no new bid until it is measured again)." },
+    { label: "Steady bid check", key: "mm.max_bid_drop_pct", value: Number(mm.max_bid_drop_pct) > 0 ? pct(mm.max_bid_drop_pct, 1, false) : "off",
+      help: Number(mm.max_bid_drop_pct) > 0
+        ? <>A market whose best bid suddenly falls more than this under its own level of the minute before (the median of its last 6 best bids) gets no new bid for {Number(mm.bid_drop_block_hours)} h (<span className="font-mono">mm.bid_drop_block_hours</span>). In some books a bid vanishes for a few seconds and the next one is far below; coin held then looks like a large loss and the hard stop sells it at that price. Only new bids are held back, never a sale. Status on Markets: &quot;bid collapsed&quot;.</>
+        : "Off: a market is bid whatever its best bid did before. Above 0, a market whose best bid suddenly falls more than this under its own level of the minute before gets no new bid for a while." },
+    { label: "Steady bid block", key: "mm.bid_drop_block_hours", value: Number(mm.max_bid_drop_pct) > 0 ? `${Number(mm.bid_drop_block_hours)} h` : "off",
+      help: "How long a market gets no new bid after its best bid collapsed. Every new collapse starts the time again. Rebuilt from the stored order books at a restart." },
     { label: "Depth check", key: "mm.max_exit_drop_pct", value: Number(mm.max_exit_drop_pct) > 0 ? pct(mm.max_exit_drop_pct, 2, false) : "off",
       help: "No bid where the bid side is too thin: when selling one order straight back into the current bids (walking them, as the mark and the stop loss do) would bring an average price more than this below our bid. Such a buy would start out as a loss and could be stopped out at once. Normal books drop 0.00–0.25% for one order. Coin already held is still sold." },
     { label: "Markets quoted per exchange", key: "mm.max_quoted_markets", value: mm.max_quoted_markets,

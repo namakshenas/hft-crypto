@@ -1323,3 +1323,97 @@ async def test_our_own_smallest_sell_is_used_where_it_is_larger_than_the_exchang
     # off (0), or smaller than the exchange's own: the exchange's own smallest order stands
     assert ruled(settings).min_sell(m) == D("50000")
     assert ruled(replace(settings, mm=replace(settings.mm, min_sell_tmn=D("1000")))).min_sell(m) == D("50000")
+
+
+# ---------------------------------------------------------------- steady bids
+
+def steady(settings, pct="4", hours="6"):
+    return replace(settings, mm=replace(settings.mm, max_bid_drop_pct=D(pct), bid_drop_block_hours=D(hours)))
+
+
+async def ticks(e, books, t0=T0):
+    """One tick every 10 s with these (bid, ask) books; returns the time of the last one."""
+    t = t0
+    for i, (bid, ask) in enumerate(books):
+        t = t0 + timedelta(seconds=10 * i)
+        await e.on_tick({KEY: book(bid=bid, ask=ask, t=t)}, {KEY: history(t)}, t)
+    return t
+
+
+async def test_no_new_bid_after_the_best_bid_collapsed(settings):
+    """20 Dec 2026, Wallex LTC/USDT: the best bid went from 43.77 to 36.01 for two ticks and came
+    back; coin held was sold there by the hard stop. Such a market gets no new bid for a while."""
+    e = engine(steady(settings))
+    m = e.markets[KEY]
+    calm = [(99900, 100500)] * 4
+    t = await ticks(e, calm + [(90000, 100500)])
+    assert m.bid is None and m.status.startswith("gap wider than")      # the tick of the collapse
+    assert m.drop_pct == (D(99900) - D(90000)) / D(99900) * 100 and m.drop_until == t + timedelta(hours=6)
+    t1 = t + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t1)}, {KEY: history(t1)}, t1)          # the bid is back
+    assert m.bid is None and m.status.startswith("bid collapsed: its best bid fell 9.9% under")
+    assert not e.evaluate(m, book(t=t1)).eligible
+    assert e.trade_requests({KEY: book(t=t1)}, t1)[EX] == []            # no trades call spent on it
+    assert e.history_requests({KEY: book(t=t1)}, t1).get(EX, []) == []
+    t2 = t + timedelta(hours=5, minutes=59)
+    await e.on_tick({KEY: book(t=t2)}, {KEY: history(t2)}, t2)
+    assert m.bid is None
+    t3 = t + timedelta(hours=6, seconds=10)
+    await e.on_tick({KEY: book(t=t3)}, {KEY: history(t3)}, t3)
+    assert m.bid is not None and m.drop_until is None and m.status == "bidding"
+
+
+async def test_steady_bids_off_by_default_and_a_slow_fall_is_not_a_collapse(settings):
+    assert settings.mm.max_bid_drop_pct == 0
+    e = engine(settings)                                                 # off: bid again at once
+    await ticks(e, [(99900, 100500)] * 4 + [(90000, 100500), (99900, 100500)])
+    assert e.markets[KEY].bid is not None and e.markets[KEY].drop_until is None
+    e = engine(steady(settings))                                         # 0.5% a tick, 4% in 80 s
+    await ticks(e, [(99900 - 500 * i, 100500 - 500 * i) for i in range(9)])
+    assert e.markets[KEY].drop_until is None and e.markets[KEY].bid is not None
+    e = engine(steady(settings))                                         # too little history: no verdict
+    await ticks(e, [(99900, 100500)] * 2 + [(90000, 100500)])
+    assert e.markets[KEY].drop_until is None
+    e = engine(steady(settings))                                         # old bids say nothing about now
+    t = await ticks(e, [(99900, 100500)] * 4)
+    late = t + timedelta(minutes=30)
+    await e.on_tick({KEY: book(bid=90000, ask=90500, t=late)}, {KEY: history(late)}, late)
+    assert e.markets[KEY].drop_until is None
+
+
+async def test_a_collapsed_bid_never_holds_back_the_ask(settings):
+    settings = steady(settings)
+    e = engine(replace(settings, mm=replace(settings.mm, stop_loss_confirm_ticks=2)))
+    m = await start(e)
+    t1 = T0 + timedelta(seconds=10)
+    hist = history(T0) + [tr("s1", 99900, 100, t1)]
+    await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1)                  # our bid is filled
+    assert m.inv_qty > 0 and m.ask is not None
+    for i, bid in enumerate((99900, 99900, 99000, 99900)):               # the bid drops 0.9%: no collapse
+        t = t1 + timedelta(seconds=10 * (i + 1))
+        await e.on_tick({KEY: book(bid=bid, t=t)}, {KEY: hist}, t)
+    assert m.drop_until is None
+    t = t + timedelta(seconds=10)
+    await e.on_tick({KEY: book(bid=95000, t=t)}, {KEY: hist}, t)         # one tick 4.9% under: a collapse
+    assert m.drop_until is not None and m.inv_qty > 0                    # (the stop needs two ticks)
+    t = t + timedelta(seconds=10)
+    await e.on_tick({KEY: book(t=t)}, {KEY: hist}, t)
+    assert m.ask is not None and m.bid is None                           # the coin is still for sale
+
+
+async def test_a_collapsed_bid_survives_a_restart(settings):
+    class Stored(MemoryStore):
+        async def load_bids(self, hours):
+            assert hours == D("6")
+            rows = [(T0 + timedelta(seconds=10 * i), EX, COIN, D(99900)) for i in range(4)]
+            return rows + [(T0 + timedelta(seconds=40), EX, COIN, D(90000)), (T0 + timedelta(seconds=40), "gone", "X", D(1))]
+    e = MarketMaker(steady(settings), Stored(), settings.local_exchanges)
+    await e.restore()
+    m = e.markets[KEY]
+    assert m.drop_until == T0 + timedelta(seconds=40, hours=6)
+    t = T0 + timedelta(minutes=5)
+    await e.on_tick({KEY: book(t=t)}, {KEY: history(t)}, t)
+    assert m.bid is None and m.status.startswith("bid collapsed")
+    off = MarketMaker(settings, Stored(), settings.local_exchanges)      # rule off: the books are not read
+    await off.restore()
+    assert off.markets[KEY].drop_until is None

@@ -45,6 +45,12 @@ simulations:
       # Smallest sell order 5 USDT on every exchange (the user's choice, 16 Dec 2026): above the
       # exchanges' own minimum (0.5 to 1 USDT). Coin worth less is not sold on its own.
       min_sell_tmn: 5
+      # Steady bids (the user's choice, 21 Dec 2026): no new bid for 6 hours in a market whose
+      # best bid fell more than 4% under its level of the minute before. On 20 Dec the Wallex
+      # LTC bid went from 43.77 to 36.01 for 20 seconds and the hard stop sold there (-2.36
+      # USDT); that book did it 90 times in 6 days, Wallex ADA 262 times, Nobitex never.
+      max_bid_drop_pct: 4
+      bid_drop_block_hours: 6
     # Fees of the USDT pairs: each exchange's own table for a basic user (level 1), all of them
     # written here. The request budgets are the one thing that has to fit beside the other
     # simulation: both call the exchanges from the same IP, so an exchange's limit is split.
@@ -196,6 +202,14 @@ mm:
   # 0.20 made a little less than 0.25 (+2.87M against +3.21M in 72 h) with 19% more buying.
   min_price_move_pct: 0.20
   price_move_window_minutes: 60
+  # Steady bids. A market whose best bid suddenly falls more than max_bid_drop_pct under its own
+  # level of the minute before (the median of its last 6 best bids) gets no new bid for
+  # bid_drop_block_hours (at most 24). In some books one maker's bid vanishes for a few seconds
+  # many times a day and the next bid is far below: coin held then looks like a large loss and
+  # the hard stop sells it at that price. Only new bids are held back, never a sale. 0 = off
+  # (here: these collapses are rare and shallow on the Toman pairs, and it was not replayed there).
+  max_bid_drop_pct: 0
+  bid_drop_block_hours: 6
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20

@@ -212,6 +212,7 @@ async def meta():
             "proven_min_trips": s.mm.proven_min_trips, "proven_min_memory_pct": s.mm.proven_min_memory_pct,
             "min_price_move_pct": s.mm.min_price_move_pct,
             "price_move_window_minutes": s.mm.price_move_window_minutes,
+            "max_bid_drop_pct": s.mm.max_bid_drop_pct, "bid_drop_block_hours": s.mm.bid_drop_block_hours,
         },
     })
 

@@ -84,7 +84,7 @@ function sections(m: Meta) {
       help: <>A market is quoted only when the gap our quotes capture (our ask − our bid) is at least 2 maker fees (buy + sell) + the edge. This is the lowest edge{adaptiveOn ? "; after forced exits an exchange's edge rises above it (Adaptive edge below)" : ""}. With the fees below that is the &quot;gap needed&quot; per exchange.</> },
     { label: "Widest book", key: "mm.max_spread_pct", value: pct(mm.max_spread_pct, 1, false),
       help: "A book whose own gap is wider than this is treated as a dead market and not quoted." },
-    { label: "Minimum activity", key: "mm.min_trades_per_minute", value: `${Number(mm.min_trades_per_minute)} / min`,
+    { label: "Minimum activity", key: "mm.min_trades_per_minute", value: `${num(mm.min_trades_per_minute, 1)} / min`,
       help: <>Fills need trades. A market is quoted only when it has at least this many of its own trades per minute, counted over {mm.activity_window_minutes} min (<span className="font-mono">mm.activity_window_minutes</span>) from the exchange&apos;s recent-trades list.</> },
     { label: "Minimum buyer share", key: "mm.min_buyer_share_pct", value: Number(mm.min_buyer_share_pct) > 0 ? pct(mm.min_buyer_share_pct, 0, false) : "off",
       help: Number(mm.min_buyer_share_pct) > 0

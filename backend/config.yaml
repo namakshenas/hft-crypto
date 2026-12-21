@@ -34,29 +34,17 @@ simulations:
     # - One order, and the most coin held per market, is 20 USDT: with 12 coins even one order
     #   held in every market is 240 of the 300, and it is far above the exchanges' own minimum
     #   order (0.5 to 1 USDT).
-    # - Minimum buy 5 USDT (the user's choice, 20 Dec 2026; 10 before): a bid fills from trades
-    #   only when they add up to 5 USDT. A bid is still never placed for less than half an
-    #   order, so only a holding of 10 USDT or less is topped up.
+    # - Minimum buy 10 USDT (the user's choice): half an order. A bid fills from trades only
+    #   when they add up to 10 USDT, and only a holding of 10 USDT or less is topped up.
     paper:
       capital_per_exchange_tmn: 300
     mm:
       order_size_tmn: 20
       max_inventory_tmn: 20
-      min_buy_tmn: 5
-      # A market needs 0.25 of its own trades a minute (0.5 in mm:; the user's choice, 20 Dec
-      # 2026, to trade more). In a replay of this simulation's own books and trades, 16 to 20
-      # Dec, this and the minimum buy of 5 gave 109 round trips instead of 89, at the same
-      # result (+3.93 against +3.34 USDT).
-      min_trades_per_minute: 0.25
+      min_buy_tmn: 10
       # Smallest sell order 5 USDT on every exchange (the user's choice, 16 Dec 2026): above the
       # exchanges' own minimum (0.5 to 1 USDT). Coin worth less is not sold on its own.
       min_sell_tmn: 5
-      # Hold limits 60 and 120 minutes (the user's choice, 20 Dec 2026; 30 and 60 before). In a
-      # replay of this simulation's own books and trades, 16 to 20 Dec, its round trips made
-      # +3.34 USDT instead of +1.78: fewer asks were given up below break-even. Not tested in
-      # a falling market, where coin held longer loses more.
-      inventory_max_hold_minutes: 60
-      inventory_hard_exit_minutes: 120
     # Fees of the USDT pairs: each exchange's own table for a basic user (level 1), all of them
     # written here. The request budgets are the one thing that has to fit beside the other
     # simulation: both call the exchanges from the same IP, so an exchange's limit is split.

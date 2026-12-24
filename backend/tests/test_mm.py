@@ -48,21 +48,21 @@ def test_book_helpers():
     b = book()
     assert price_step(b) == D("1")
     assert price_step(q(EX, COIN, "14229000000", "14239000000")) == D("1000000")
-    assert price_step(q(EX, COIN, "1422001101.1", "1423000000")) == D("0.1")     # Nobitex Rial / 10
+    assert price_step(q(EX, COIN, "1422001101.1", "1423000000")) == D("0.1")     # a price with one decimal
     assert spread_pct(b) == D("600") / D("100200") * 100
     assert imbalance(book(bq=7, aq=1), 5) == D("6") / D("12")                   # (9 - 3) / (9 + 3)
     assert fill_for_qty(((D(100), D(1)), (D(90), D(1))), D(2), D(100)) == D(95)
     assert fill_for_qty(((D(100), D(1)),), D(3), D(100)) == D(100)               # rest at the worst level
 
 
-def test_nobitex_rial_is_divided_by_10_and_crossed_books_are_dropped():
+def test_crossed_and_empty_books_are_dropped():
     from app.adapters.base import quote_from_book
-    qt = quote_from_book(exchange=EX, symbol=COIN, quote_ccy="TMN", bids=[["10000", "1"]], asks=[["10010", "2"]],
-                         levels=20, ts=T0, price_divisor=D(10))
+    qt = quote_from_book(exchange=EX, symbol=COIN, quote_ccy="USDT", bids=[["1000", "1"]], asks=[["1001", "2"]],
+                         levels=20, ts=T0)
     assert (qt.bid, qt.ask) == (D(1000), D(1001))
-    assert quote_from_book(exchange=EX, symbol=COIN, quote_ccy="TMN", bids=[["10", "1"]], asks=[["9", "1"]],
+    assert quote_from_book(exchange=EX, symbol=COIN, quote_ccy="USDT", bids=[["10", "1"]], asks=[["9", "1"]],
                            levels=5, ts=T0) is None
-    assert quote_from_book(exchange=EX, symbol=COIN, quote_ccy="TMN", bids=[], asks=[["9", "1"]],
+    assert quote_from_book(exchange=EX, symbol=COIN, quote_ccy="USDT", bids=[], asks=[["9", "1"]],
                            levels=5, ts=T0) is None
 
 
@@ -296,7 +296,7 @@ async def test_bids_filling_together_never_overdraw_the_exchange(settings):
     books, trades = three_markets(T0)
     await e.on_tick(books, trades, T0)
     bids = [c for c in ("BTC", "ETH", "GRAM") if e.markets[(EX, c)].bid]
-    assert bids == ["BTC"] and e.markets[(EX, "ETH")].status == "no free Toman"
+    assert bids == ["BTC"] and e.markets[(EX, "ETH")].status == "no free USDT"
     # both would have filled in the same tick: the cash can't go below zero
     t1 = T0 + timedelta(seconds=10)
     books1, _ = three_markets(t1)
@@ -461,7 +461,7 @@ def learner(settings):
 
 
 def trip(e, m, pct, t, sells=1):
-    """One finished round trip on `m`: 5M Toman bought, `pct` % of it realized (no fees)."""
+    """One finished round trip on `m`: 5M USDT bought, `pct` % of it realized (no fees)."""
     e._book(m, "buy", D("100000"), D("50"), D(0), "maker", t)
     for _ in range(sells):
         e._book(m, "sell", D("100000") * (1 + D(str(pct)) / 100), D("50") / sells, D(0), "maker", t)
@@ -570,12 +570,12 @@ async def test_no_buy_smaller_than_the_minimum(settings):
     e = engine(settings)
     m = await start(e)
     hist = history(T0)
-    # 4 x 99,850 = 399,400 Toman traded at or below our bid: too small, nothing is bought
+    # 4 x 99,850 = 399,400 USDT traded at or below our bid: too small, nothing is bought
     t1 = T0 + timedelta(seconds=10)
     hist = hist + [tr("s1", 99850, 4, t1)]
     assert await e.on_tick({KEY: book(t=t1)}, {KEY: hist}, t1) == []
     assert m.inv_qty == 0 and m.bid is not None
-    # two new trades together worth 599,100 Toman: bought, at our price
+    # two new trades together worth 599,100 USDT: bought, at our price
     t2 = T0 + timedelta(seconds=20)
     hist = hist + [tr("s2", 99850, 3, t2), tr("s3", 99900, 3, t2)]
     ev = await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
@@ -614,7 +614,7 @@ def test_minimum_buy_is_never_above_the_quote_size(tmp_path):
 
 # ---------------------------------------------------------------- adaptive edge
 # Test settings switch it off (adaptive_edge_max_pct 0); these tests use max 0.3%, half-life 2 h
-# and 10 prior orders (10 x 5M = 50M Toman). Fixed edge: 0.1%.
+# and 10 prior orders (10 x 5M = 50M USDT). Fixed edge: 0.1%.
 
 def adaptive(settings, **mm):
     return replace(settings, mm=replace(settings.mm, adaptive_edge_max_pct=D("0.3"), adaptive_edge_half_life_hours=D("2"),
@@ -622,7 +622,7 @@ def adaptive(settings, **mm):
 
 
 def sale(e, m, price, t, reason="quote"):
-    """Buy 50 coin at 100,000 (5M Toman) and sell it at `price`, without fees."""
+    """Buy 50 coin at 100,000 (5M USDT) and sell it at `price`, without fees."""
     e._book(m, "buy", D("100000"), D("50"), D(0), "maker", t)
     e._book(m, "sell", D(str(price)), D("50"), D(0), "maker" if reason == "quote" else "taker", t, reason)
 
@@ -631,13 +631,13 @@ def test_edge_rises_with_an_exchanges_own_forced_exit_losses(settings):
     e = engine(adaptive(settings))
     m = e.markets[KEY]
     assert e.edge_pct(EX) == D("0.1")                              # nothing sold yet: the fixed edge
-    sale(e, m, 99200, T0, "timeout")                               # a market exit: -40,000 Toman
+    sale(e, m, 99200, T0, "timeout")                               # a market exit: -40,000 USDT
     assert e.edge_loss[EX] == D("40000") and e.edge_pct(EX) == D("0.1")   # 40,000 / 50M = 0.08%: no change
     sale(e, m, 99200, T0, "timeout")
     sale(e, e.markets[(EX, "ETH")], 99200, T0, "stop_loss")        # any market of the exchange counts
     assert e.edge_pct(EX) == D("0.24")                             # 120,000 / 50M
     assert e.edge_pct("wallex") == D("0.1")                        # every exchange on its own
-    sale(e, m, 100100, T0)                                         # an ordinary ask sale: 5,005,000 Toman
+    sale(e, m, 100100, T0)                                         # an ordinary ask sale: 5,005,000 USDT
     assert e.edge_sold[EX] == D("5005000") and e.edge_pct(EX) == D("120000") / D("55005000") * 100
     sale(e, m, 101000, T0, "timeout")                              # a forced exit that lost nothing adds nothing
     assert e.edge_loss[EX] == D("120000") and e.edge_sold[EX] == D("5005000")
@@ -1217,7 +1217,7 @@ async def test_no_bid_until_the_exchanges_order_rules_are_known(settings):
     # a buy under the exchange's smallest order is not placed either
     e = ruled(settings, low="6000000")
     m = await start(e)
-    assert m.bid is None and "under the exchange's smallest order (6000000 Toman)" in m.status
+    assert m.bid is None and "under the exchange's smallest order (6000000 USDT)" in m.status
 
 
 async def test_a_leftover_under_the_smallest_order_is_not_sold_alone(settings):
@@ -1233,7 +1233,7 @@ async def test_a_leftover_under_the_smallest_order_is_not_sold_alone(settings):
     assert [(x["side"], x["qty"]) for x in ev] == [("sell", D("49.8"))]
     # 0.24 coin is left, worth 23,976: the exchange takes no order under 50,000
     assert m.inv_qty == D("0.24") and m.ask is None
-    assert "leftover under the exchange's smallest order (50000 Toman): sold with this market's next buy" in m.status
+    assert "leftover under the exchange's smallest order (50000 USDT): sold with this market's next buy" in m.status
     # ... but the market is bought again: the bid tops the leftover up to one order
     assert m.bid.qty == D("49.80") and m.bid.qty * m.bid.price + m.inv_cost <= D("5000000")
     # neither the hold limit nor the hard limit acts on a leftover: nothing is sold at market
@@ -1303,7 +1303,7 @@ async def test_our_own_smallest_sell_is_used_where_it_is_larger_than_the_exchang
     hist += [tr("b1", 100499, "47", t2)]                            # 3.04 coin left: 303,696 at the bid
     await e.on_tick({KEY: book(t=t2)}, {KEY: hist}, t2)
     assert m.inv_qty == D("3.04") and m.ask is None and m.bid is not None
-    assert "leftover under the smallest sell (500000 Toman): sold with this market's next buy" in m.status
+    assert "leftover under the smallest sell (500000 USDT): sold with this market's next buy" in m.status
     t3 = T0 + timedelta(minutes=61)                                 # past the hard limit: nothing is sold
     assert await e.on_tick({KEY: book(t=t3)}, {KEY: history(t3)}, t3) == []
     assert m.inv_qty == D("3.04") and m.ask is None

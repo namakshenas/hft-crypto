@@ -74,20 +74,18 @@ async def test_requests_are_spaced(settings):
 
 
 def test_limits_from_config():
-    """config.yaml names only exchanges that have an adapter, and stays inside their limits with
-    both simulations added up (they call from one IP)."""
+    """config.yaml names only exchanges that have an adapter, and stays inside their limits."""
     import yaml
     from app.adapters import LOCAL_ADAPTERS
     from app.config import BACKEND_DIR, load_settings
     raw = yaml.safe_load((BACKEND_DIR / "config.yaml").read_text())
     assert set(raw["exchanges"]) == set(LOCAL_ADAPTERS) == {"nobitex", "wallex"}
-    for block in raw["simulations"].values():
-        assert set(block.get("exchanges") or {}) <= set(LOCAL_ADAPTERS)
+    assert "simulations" not in raw
     s = load_settings()
     assert s.local_exchanges == ["nobitex", "wallex"]
     assert s.exchange("nobitex").trade_requests_per_minute <= 60    # Nobitex docs: trades 60/min
-    # one book request per market per tick, in each of the two simulations: Nobitex allows 300
-    books = 2 * len(raw_coins()) * 60 / s.fetch_interval_seconds
+    # one book request per market per tick: Nobitex allows 300 a minute
+    books = len(raw_coins()) * 60 / s.fetch_interval_seconds
     assert books <= 0.85 * 300
 
 
@@ -135,8 +133,8 @@ def test_steady_ticks_always_get_the_full_budget(settings):
 
 WALLEX_BOOK = {"result": {"bid": [{"price": 100, "quantity": 1, "sum": "100"}, {"price": 99, "quantity": 2}],
                           "ask": [{"price": 101, "quantity": 1}, {"price": 102, "quantity": 3}]}, "success": True}
-NOBITEX_BOOK = {"status": "ok", "lastUpdate": 1797403078398, "bids": [["1000", "1"], ["990", "2"]],
-                "asks": [["1010", "1"], ["1020", "3"]]}
+NOBITEX_BOOK = {"status": "ok", "lastUpdate": 1797403078398, "bids": [["100", "1"], ["99", "2"]],
+                "asks": [["101", "1"], ["102", "3"]]}
 
 
 def book_adapter(cls_name, settings, coins, rpm=0, handler=None, book=None):
@@ -163,15 +161,15 @@ async def test_only_the_markets_we_trade_are_downloaded(settings):
     a, urls, client = book_adapter("Wallex", settings, ["BTC", "ETH"], book=WALLEX_BOOK)
     quotes = await a.fetch(["BTC", "ETH", "GRAM"])           # GRAM is not listed there: skipped
     assert sorted(q.symbol for q in quotes) == ["BTC", "ETH"]
-    assert sorted(urls) == ["https://api.wallex.ir/v1/depth?symbol=BTCTMN", "https://api.wallex.ir/v1/depth?symbol=ETHTMN"]
+    assert sorted(urls) == ["https://api.wallex.ir/v1/depth?symbol=BTCUSDT", "https://api.wallex.ir/v1/depth?symbol=ETHUSDT"]
     q = quotes[0]
     assert (q.bid, q.ask, q.bid_qty) == (Decimal("100"), Decimal("101"), Decimal("1")) and len(q.bid_levels) == 2
     await client.aclose()
 
     a, urls, client = book_adapter("Nobitex", settings, ["BTC"], book=NOBITEX_BOOK)
     quotes = await a.fetch(["BTC", "ETH"])
-    assert urls == ["https://apiv2.nobitex.ir/v3/orderbook/BTCIRT"]
-    q = quotes[0]                                            # Toman markets are in Rial: divided by 10
+    assert urls == ["https://apiv2.nobitex.ir/v3/orderbook/BTCUSDT"]
+    q = quotes[0]                                            # prices as the exchange gives them
     assert (q.bid, q.ask) == (Decimal("100"), Decimal("101")) and q.exchange_ts is not None
     await client.aclose()
     assert not any("all" in u for u in urls)
@@ -181,7 +179,7 @@ async def test_a_coin_listed_under_its_old_name_is_found(settings):
     # GRAM is the former TON: the exchange's own market list says which name it trades under
     a, urls, client = book_adapter("Wallex", settings, ["BTC", "TON"], book=WALLEX_BOOK)
     assert [q.symbol for q in await a.fetch(["GRAM"])] == ["GRAM"]
-    assert urls == ["https://api.wallex.ir/v1/depth?symbol=TONTMN"] and a.native["GRAM"] == "TONTMN"
+    assert urls == ["https://api.wallex.ir/v1/depth?symbol=TONUSDT"] and a.native["GRAM"] == "TONUSDT"
     await client.aclose()
 
 
@@ -189,8 +187,8 @@ async def test_wallex_reads_its_market_list_and_order_rules_in_one_call(settings
     markets = {"result": {"symbols": {"BTCTMN": {"quoteAsset": "TMN", "stepSize": 6, "minNotional": 50000},
                                       "BTCUSDT": {"quoteAsset": "USDT", "stepSize": 6, "minNotional": 1}}}}
     a, urls, client = adapter_with("Wallex", settings, markets)
-    assert await a.load_tradable() == {"BTCTMN"} and len(urls) == 1
-    assert a.rules["BTCTMN"].min_order == Decimal("50000")
+    assert await a.load_tradable() == {"BTCUSDT"} and len(urls) == 1       # its other markets are not ours
+    assert a.rules["BTCUSDT"].min_order == Decimal("1") and set(a.rules) == {"BTCUSDT"}
     await client.aclose()
 
 
@@ -261,26 +259,26 @@ def adapter_with(cls_name, settings, payload):
     return cls(cls_name.lower(), settings, client), urls, client
 
 
-async def test_nobitex_trades_are_divided_by_10_and_keyed(settings):
+async def test_nobitex_trades_are_keyed(settings):
     payload = {"status": "ok", "trades": [
         {"time": 1796661854126, "price": "142200110110", "volume": "0.000056", "type": "sell"},
         {"time": 1796661854126, "price": "142200110110", "volume": "0.000056", "type": "sell"},
         {"time": 1796661845606, "price": "142200100000", "volume": "0.000077", "type": "buy"}]}
     a, urls, client = adapter_with("Nobitex", settings, payload)
     tr = await a.fetch_trades("BTC")
-    assert urls[0].endswith("/v2/trades/BTCIRT")
-    assert tr[0].price == Decimal("14220011011") and tr[0].qty == Decimal("0.000056")
+    assert urls[0].endswith("/v2/trades/BTCUSDT")
+    assert tr[0].price == Decimal("142200110110") and tr[0].qty == Decimal("0.000056")
     assert len({t.key for t in tr}) == 3        # identical twin trades both count
     assert a._recent_trade_requests             # counted against the trades budget
     await client.aclose()
 
 
 async def test_wallex_trades(settings):
-    payload = {"result": {"latestTrades": [{"symbol": "BTCTMN", "quantity": "0.5", "price": "14229000000.00",
+    payload = {"result": {"latestTrades": [{"symbol": "BTCUSDT", "quantity": "0.5", "price": "14229000000.00",
                                             "isBuyOrder": False, "timestamp": "2026-12-07T16:44:21Z"}]}}
     a, urls, client = adapter_with("Wallex", settings, payload)
     tr = await a.fetch_trades("BTC")
-    assert "symbol=BTCTMN" in urls[0]
+    assert "symbol=BTCUSDT" in urls[0]
     assert len(tr) == 1 and tr[0].qty == Decimal("0.5") and tr[0].ts is not None and tr[0].key
     assert tr[0].price == Decimal("14229000000.00")
     await client.aclose()
@@ -298,8 +296,8 @@ def test_bad_trade_rows_are_skipped():
 async def test_price_history_of_one_market_per_exchange(settings):
     udf = {"s": "ok", "t": [1797012600, 1797012660, 1797012720], "c": ["13868410186", 13860000002.0, "13850000000"],
            "o": [1, 1, 1], "h": [1, 1, 1], "l": [1, 1, 1], "v": [0, 0, 0]}
-    cases = {"Nobitex": (udf, "/market/udf/history?symbol=BTCIRT&resolution=1&from=", 3),
-             "Wallex": (udf, "/v1/udf/history?symbol=BTCTMN&resolution=1&from=", 3)}
+    cases = {"Nobitex": (udf, "/market/udf/history?symbol=BTCUSDT&resolution=1&from=", 3),
+             "Wallex": (udf, "/v1/udf/history?symbol=BTCUSDT&resolution=1&from=", 3)}
     for name, (payload, url_part, n) in cases.items():
         a, urls, client = adapter_with(name, settings, payload)
         closes = await a.fetch_closes("BTC", 60)
@@ -321,9 +319,9 @@ async def test_price_history_no_data_is_empty_and_an_error_is_raised(settings):
     await client.aclose()
     # a coin listed under another name keeps that name
     a, urls, client = adapter_with("Nobitex", settings, {"s": "no_data"})
-    a.native["GRAM"] = "TONIRT"
+    a.native["GRAM"] = "TONUSDT"
     await a.fetch_closes("GRAM", 60)
-    assert "symbol=TONIRT" in urls[0]
+    assert "symbol=TONUSDT" in urls[0]
     await client.aclose()
     # an adapter without a price history has no budget for it, so the check is not applied there
     base, client = make_adapter(settings, lambda r: httpx.Response(200), 0)

@@ -44,7 +44,7 @@ Every tick (10 s), per market:
      can tell which trades came after it.
 
 Memory (learning): every market remembers how its own finished round trips ended, as an average
-in % of the Toman bought in which a trip's weight halves every `learning_half_life_hours` and
+in % of the USDT bought in which a trip's weight halves every `learning_half_life_hours` and
 `learning_prior_trips` imaginary trips at 0 keep a market with little history near neutral.
 Proven markets: once a market has `proven_min_trips` round trips in that memory, it gets a bid
 only while the memory is above `proven_min_memory_pct`; its trips fade, so it is tried again.
@@ -62,11 +62,11 @@ the book) and never holds back the ask.
 
 Adaptive edge: the edge a market needs over the fees is not fixed at `min_edge_pct`. Per exchange
 it rises to what would have paid for that exchange's own recent forced exits: their losses
-divided by the Toman its ordinary ask sales brought in (plus `adaptive_edge_prior_orders` orders,
+divided by the USDT its ordinary ask sales brought in (plus `adaptive_edge_prior_orders` orders,
 so a single exit moves it little), both fading with `adaptive_edge_half_life_hours`. Never below
 `min_edge_pct`, never above `adaptive_edge_max_pct`. With no new forced exits it falls back.
 
-Spot only: it starts with Toman on each exchange and can only sell coin it has bought.
+Spot only: it starts with USDT on each exchange and can only sell coin it has bought.
 """
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ class Market:
     exchange: str
     symbol: str
     inv_qty: Decimal = ZERO
-    inv_cost: Decimal = ZERO          # Toman paid for the coin held (without fees)
+    inv_cost: Decimal = ZERO          # USDT paid for the coin held (without fees)
     inv_fees: Decimal = ZERO          # buy fees of the coin held (counted when it is sold)
     inv_since: datetime | None = None
     bid: Order | None = None
@@ -153,9 +153,9 @@ class Market:
     stop_ticks: int = 0               # ticks in a row (with a fresh book) at or under the soft stop
     hard_ticks: int = 0               # ... at or under the hard stop
     # memory of its own finished round trips (see `MarketMaker.learned_pct`)
-    trip_bought: Decimal = ZERO       # Toman bought in the round trip now open
+    trip_bought: Decimal = ZERO       # USDT bought in the round trip now open
     trip_realized: Decimal = ZERO     # realized PnL of its sells so far
-    mem_sum: Decimal = ZERO           # sum of the trips' results (% of the Toman bought), faded
+    mem_sum: Decimal = ZERO           # sum of the trips' results (% of the USDT bought), faded
     mem_trips: Decimal = ZERO         # number of trips, faded the same way
     mem_at: datetime | None = None    # the time both are faded to
     # live view
@@ -258,6 +258,7 @@ class Store(Protocol):
     async def insert_snapshot(self, ts: datetime, equity: Decimal, realized: Decimal, unrealized: Decimal,
                               fees: Decimal, inventory: Decimal) -> None: ...
     async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]: ...
+    async def load_exposure(self, since: datetime) -> tuple[Decimal, Decimal] | None: ...
     async def reset(self) -> None: ...
 
 
@@ -284,6 +285,10 @@ class MemoryStore:
 
     async def load_pnl(self, since: datetime, bucket_minutes: int) -> list[tuple[datetime, Decimal]]:
         return bucket_equity([(r[0], r[2] + r[3]) for r in self.snapshots if r[0] >= since], bucket_minutes)
+
+    async def load_exposure(self, since: datetime) -> tuple[Decimal, Decimal] | None:
+        held = [r[5] for r in self.snapshots if r[0] >= since]
+        return (sum(held, ZERO) / len(held), max(held)) if held else None
 
     async def reset(self) -> None:
         self.fills.clear()
@@ -318,8 +323,8 @@ class MarketMaker:
         self.winning_sells = 0
         self.maker_fills = 0
         self.first_fill_at: datetime | None = None
-        # adaptive edge, per exchange (see `edge_pct`): faded Toman lost by forced exits, faded
-        # Toman brought in by ordinary ask sales, and the time both are faded to
+        # adaptive edge, per exchange (see `edge_pct`): faded USDT lost by forced exits, faded
+        # USDT brought in by ordinary ask sales, and the time both are faded to
         self.edge_loss: dict[str, Decimal] = {}
         self.edge_sold: dict[str, Decimal] = {}
         self.edge_at: dict[str, datetime] = {}
@@ -432,7 +437,7 @@ class MarketMaker:
             m.mem_at = ts
 
     def _learn(self, m: Market, ts: datetime) -> None:
-        """A round trip ended (all coin sold): remember its result in % of the Toman bought."""
+        """A round trip ended (all coin sold): remember its result in % of the USDT bought."""
         if m.trip_bought > 0:
             self._fade(m, ts)
             m.mem_sum += m.trip_realized / m.trip_bought * HUNDRED
@@ -440,7 +445,7 @@ class MarketMaker:
         m.trip_bought = m.trip_realized = ZERO
 
     def learned_pct(self, m: Market) -> Decimal:
-        """The market's memory: the average result of its own round trips, in % of the Toman
+        """The market's memory: the average result of its own round trips, in % of the USDT
         bought, recent trips weighing more, pulled towards 0 by `learning_prior_trips`."""
         n = m.mem_trips + self.s.mm.learning_prior_trips
         return m.mem_sum / n if n > 0 else ZERO
@@ -471,7 +476,7 @@ class MarketMaker:
             self.edge_at[ex] = ts
 
     def _edge_note(self, ex: str, notional: Decimal, realized: Decimal, reason: str, ts: datetime) -> None:
-        """One sell: an ordinary ask sale adds its Toman, a forced exit adds what it lost."""
+        """One sell: an ordinary ask sale adds its USDT, a forced exit adds what it lost."""
         self._edge_fade(ex, ts)
         if reason == "quote":
             self.edge_sold[ex] = self.edge_sold.get(ex, ZERO) + notional
@@ -740,7 +745,7 @@ class MarketMaker:
                     self._start_cooldown(m, reason, now)
 
         # 3. quote again. The quoting slots go to the best markets that can quote this tick (trades
-        # fetched), and every bid placed reserves its Toman, so bids filling together can't overdraw.
+        # fetched), and every bid placed reserves its USDT, so bids filling together can't overdraw.
         for ex in self.exchanges:
             able = [m for m in self._ranked(ex, books) if m.synced and not self._cooling(m, now)]
             selected = {m.symbol for m in able[: self.s.max_quoted(ex)]}
@@ -789,8 +794,8 @@ class MarketMaker:
         return (p / step).to_integral_value(ROUND_CEILING) * step
 
     def _quote(self, m: Market, q: Quote | None, selected: bool, now: datetime, free: Decimal) -> Decimal:
-        """Place this tick's quotes on one market. `free`: Toman of its exchange not yet reserved
-        by other bids this tick. Returns the Toman this market's bid reserves (0 without a bid)."""
+        """Place this tick's quotes on one market. `free`: USDT of its exchange not yet reserved
+        by other bids this tick. Returns the USDT this market's bid reserves (0 without a bid)."""
         mm = self.s.mm
         e = self.evaluate(m, q)
         if q is None:

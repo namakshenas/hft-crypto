@@ -1,4 +1,4 @@
-"""Wallex. Toman markets (…TMN) are quoted in Toman. One order-book call per market (the
+"""Wallex. USDT markets (…USDT) are quoted in USDT. One order-book call per market (the
 all-markets answer is 1 MB each time, uncompressed, against 5 KB for one market); recent trades are one call per market (the last 50 trades); /v1/udf/history gives a market's
 1-minute candles (the chart's own data; no limit is documented for it: keep the budget small)."""
 from __future__ import annotations
@@ -14,11 +14,10 @@ BASE = "https://api.wallex.ir"
 class WallexAdapter(BaseAdapter):
     has_history = True
     has_rules = True
-    toman_suffix = "TMN"
 
     async def load_rules(self) -> dict[str, OrderRule]:
         # /v1/markets: per market "stepSize" = the decimals of a quantity (2 -> 0.01) and
-        # "minNotional" = the smallest order in the quote currency (50000 Toman, 1 USDT).
+        # "minNotional" = the smallest order in the quote currency (1 USDT).
         data = await self.get_json(f"{BASE}/v1/markets")
         return {sym: OrderRule(step_from_decimals(m.get("stepSize")), positive(m.get("minNotional")))
                 for sym, m in (((data.get("result") or {}).get("symbols")) or {}).items()

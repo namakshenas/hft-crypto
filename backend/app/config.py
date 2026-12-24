@@ -36,29 +36,20 @@ def D(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
-TMN = "TMN"
-# With no `simulations:` section in config.yaml there is one simulation: the Toman pairs.
+QUOTE = "USDT"      # every market is <coin>/USDT
 # An amount under one order ÷ this is treated as nothing (`Settings.money_unit`).
 TINY_SHARE = Decimal(5_000_000)
-DEFAULT_SIMULATIONS = {"tmn": {"name": "Toman pairs", "quote": TMN}}
-SIMULATION_KEYS = ("name", "quote")     # the rest of a simulation's block overrides config.yaml
+# The database is POSTGRES_DB + this (arb -> arb_usdt). The name is from when the app also ran
+# Toman pairs, in POSTGRES_DB itself: it must not change, the stored fills are in it.
+DATABASE_SUFFIX = "_usdt"
 
 
-def merge(base: dict, over: dict) -> dict:
-    """`over` laid on `base`, dictionaries merged key by key (a simulation's own values)."""
-    out = dict(base)
-    for k, v in (over or {}).items():
-        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
-
-
-def simulation_database_url(url: str, sim: str) -> str:
-    """The database of a simulation that is not the first one: the same server, the database
-    name + "_<simulation>" (arb -> arb_usdt). Its tables never mix with the first one's."""
+def app_database_url(url: str) -> str:
+    """The app's database: the same server, the database name + DATABASE_SUFFIX."""
     if not url or url.startswith("memory"):
         return url
     parts = urlsplit(url)
-    return urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}_{sim}"))
+    return urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}{DATABASE_SUFFIX}"))
 
 
 @dataclass(frozen=True)
@@ -78,9 +69,9 @@ class ExchangeConfig:
 @dataclass(frozen=True)
 class MMConfig:
     """Market making, one exchange and one coin at a time (see mm.py). No other exchange is used."""
-    # Names ending in _tmn are amounts in the simulation's own currency (Toman, or USDT in the
-    # USDT simulation). The names are from when there was one simulation; they are config keys.
-    order_size_tmn: Decimal             # Toman per quote
+    # Names ending in _tmn are amounts in USDT. The names are from when the app ran Toman pairs;
+    # they are config keys, and the database columns carry the same suffix.
+    order_size_tmn: Decimal             # USDT per quote
     max_inventory_tmn: Decimal          # coin held per market, at cost (one order: no adding to it)
     min_edge_pct: Decimal               # captured gap must be >= 2 maker fees + this
     max_spread_pct: Decimal             # a wider book is treated as dead
@@ -144,23 +135,16 @@ class Settings:
     cookie_secure: str  # auto | true | false
     collector_enabled: bool
 
-    # The simulation this process runs (SIMULATION in its environment; default: the first one in
-    # config.yaml). Each one is a backend process of its own, with its own database.
-    simulation: str = "tmn"
-    simulation_name: str = "Toman pairs"
-    quote_ccy: str = TMN                  # every market of this simulation is <coin>/<quote_ccy>
-    simulations: dict[str, dict[str, str]] = field(default_factory=dict)   # id -> {name, quote}, all of them
-    tick_offset_seconds: float = 0.0      # ticks sit this long after the round time (spreads the requests)
+    quote_ccy: str = QUOTE                # every market is <coin>/<quote_ccy>
 
     @property
     def currency(self) -> str:
         """The quote currency as written in sentences."""
-        return "Toman" if self.quote_ccy == TMN else self.quote_ccy
+        return self.quote_ccy
 
     @property
     def money_unit(self) -> Decimal:
-        """A five-millionth of one order, in the simulation's own currency. Amounts under it are
-        treated as nothing: it is the same share of an order in every simulation."""
+        """A five-millionth of one order. Amounts under it are treated as nothing."""
         return self.mm.order_size_tmn / TINY_SHARE
 
     def exchange(self, name: str) -> ExchangeConfig:
@@ -210,16 +194,6 @@ def load_settings(config_path: Path | None = None) -> Settings:
     path = config_path or Path(os.getenv("CONFIG_PATH", BACKEND_DIR / "config.yaml"))
     with open(path, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
-
-    sims = {str(k).lower(): (v or {}) for k, v in (cfg.get("simulations") or DEFAULT_SIMULATIONS).items()}
-    first = next(iter(sims))
-    sim = (os.getenv("SIMULATION") or first).strip().lower()
-    if sim not in sims:
-        raise ValueError(f"SIMULATION={sim!r} is not in config.yaml (simulations: {', '.join(sims)})")
-    # Everything in the simulation's block except its name and quote currency overrides the
-    # same key of config.yaml for this simulation only.
-    cfg = merge(cfg, {k: v for k, v in sims[sim].items() if k not in SIMULATION_KEYS})
-    quote_of = {k: str(v.get("quote") or TMN).upper() for k, v in sims.items()}
 
     locals_ = _csv("LOCAL_EXCHANGES", "nobitex,wallex")
     coins = [c.upper() for c in _csv("COINS", "BTC,ETH")]
@@ -301,9 +275,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
     host = os.getenv("POSTGRES_HOST", "localhost")
     port = os.getenv("POSTGRES_PORT", "5432")
     name = os.getenv("POSTGRES_DB", "arb")
-    database_url = os.getenv("DATABASE_URL") or f"postgresql://{user}:{pw}@{host}:{port}/{name}"
-    if sim != first:
-        database_url = simulation_database_url(database_url, sim)
+    database_url = app_database_url(os.getenv("DATABASE_URL") or f"postgresql://{user}:{pw}@{host}:{port}/{name}")
 
     return Settings(
         local_exchanges=locals_,
@@ -326,9 +298,4 @@ def load_settings(config_path: Path | None = None) -> Settings:
         session_hours=int(os.getenv("SESSION_HOURS", "24")),
         cookie_secure=os.getenv("COOKIE_SECURE", "auto").lower(),
         collector_enabled=os.getenv("COLLECTOR_ENABLED", "true").lower() not in ("0", "false", "no"),
-        simulation=sim,
-        simulation_name=str(sims[sim].get("name") or sim),
-        quote_ccy=quote_of[sim],
-        simulations={k: {"name": str(v.get("name") or k), "quote": quote_of[k]} for k, v in sims.items()},
-        tick_offset_seconds=max(0.0, float(cfg.get("tick_offset_seconds", 0) or 0)),
     )

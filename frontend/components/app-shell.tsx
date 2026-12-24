@@ -5,12 +5,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Dialog } from "radix-ui";
 import {
-  Activity, ArrowLeftRight, ChartColumn, Gauge, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Rows3, Settings, Wallet, X,
+  Activity, ChartColumn, Gauge, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Rows3, Settings, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { useLive, useNow } from "@/components/live-provider";
 import { ago } from "@/lib/format";
-import { SIDEBAR_COOKIE, forgetSimulation } from "@/lib/sim";
+import { SIDEBAR_COOKIE } from "@/lib/sidebar";
 import { cn } from "@/lib/utils";
 
 const NAV: { href: string; label: string; icon: LucideIcon }[] = [
@@ -24,7 +24,6 @@ const NAV: { href: string; label: string; icon: LucideIcon }[] = [
 
 async function logout() {
   await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-  forgetSimulation();   // the next login chooses again
   // Full reload on purpose: drops the SSE connection and all live state.
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   window.location.assign("/login");
@@ -37,9 +36,8 @@ const ROW = "flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-sm text-m
  *  a link is followed (the phone drawer closes itself). `toggle`: the collapse button, desktop only. */
 function SidebarBody({ collapsed, onNavigate, toggle }: { collapsed: boolean; onNavigate?: () => void; toggle?: () => void }) {
   const pathname = usePathname();
-  const { conn, snapshot, meta } = useLive();
+  const { conn, snapshot } = useLive();
   const now = useNow();
-  const sim = meta?.simulation;
   const current = NAV.find((n) => n.href !== "/" && pathname.startsWith(n.href))?.href ?? "/";
   const lastTick = snapshot?.health.last_tick_at ?? null;
   const live = conn === "live";
@@ -52,32 +50,6 @@ function SidebarBody({ collapsed, onNavigate, toggle }: { collapsed: boolean; on
           <span className="grid size-7 shrink-0 place-items-center bg-zinc-950 font-mono text-sm text-white" aria-hidden="true">d</span>
           {collapsed ? <span className="sr-only">depocrypt</span> : <span>depocrypt</span>}
         </Link>
-      </div>
-
-      {/* The simulation on screen, and the way to the other one. A plain link (full page load):
-          the picker starts from nothing, with no live stream of this simulation left open. */}
-      <div className="shrink-0 px-2 pb-2">
-        {sim ? (
-          <a
-            href="/select"
-            title={`${sim.name}. Switch simulation`}
-            className={cn(
-              "flex h-9 items-center gap-2 rounded-md border bg-background px-2.5 text-sm font-medium outline-none transition-colors hover:bg-zinc-100 focus-visible:ring-2 focus-visible:ring-ring",
-              collapsed && "justify-center px-0",
-            )}
-          >
-            {collapsed ? (
-              <span className="font-mono text-[10px] font-semibold">{sim.quote_ccy}</span>
-            ) : (
-              <>
-                <span className="truncate">{sim.name}</span>
-                <ArrowLeftRight className="ml-auto size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </>
-            )}
-          </a>
-        ) : (
-          <div className="h-9" />
-        )}
       </div>
 
       <nav aria-label="Pages" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-1">
@@ -148,8 +120,7 @@ function SidebarBody({ collapsed, onNavigate, toggle }: { collapsed: boolean; on
 export function AppShell({ collapsed: initial, children }: { collapsed: boolean; children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(initial);
   const [drawer, setDrawer] = useState(false);
-  const { conn, meta } = useLive();
-  const sim = meta?.simulation;
+  const { conn } = useLive();
 
   function toggle() {
     const next = !collapsed;
@@ -193,16 +164,6 @@ export function AppShell({ collapsed: initial, children }: { collapsed: boolean;
             </Dialog.Portal>
           </Dialog.Root>
           <Link href="/" className="font-semibold tracking-tight">depocrypt</Link>
-          {sim ? (
-            <a
-              href="/select"
-              title={`${sim.name}. Switch simulation`}
-              className="inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              {sim.quote_ccy}
-              <ArrowLeftRight className="size-3" aria-hidden="true" />
-            </a>
-          ) : null}
           <span className={cn("mr-2 ml-auto flex items-center gap-1.5 text-xs font-medium", conn === "live" ? "text-emerald-700" : "text-amber-700")}>
             <span className={cn("size-2", conn === "live" ? "bg-emerald-500" : "bg-amber-500")} aria-hidden="true" />
             {conn}

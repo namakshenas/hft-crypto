@@ -12,9 +12,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 MAX_OFFSET_MINUTES = 14 * 60
-TOMAN = "#,##0"
-SIGNED_TOMAN = "+#,##0;[Red]-#,##0;0"
-# Other currencies (USDT): amounts keep three decimals, prices up to eight.
+WHOLE = "#,##0"
+# Amounts keep three decimals (one order is 20 USDT, a fee 0.020), prices up to eight.
 MONEY = "#,##0.000"
 SIGNED_MONEY = "+#,##0.000;[Red]-#,##0.000;0"
 
@@ -37,24 +36,21 @@ def _local(ts: datetime, minutes: int) -> datetime:
     return (ts.astimezone(timezone.utc) + timedelta(minutes=minutes)).replace(tzinfo=None)
 
 
-def _price_format(p: Decimal, most: int = 2) -> str:
-    """Keep the decimals a price really has (up to `most`): Nobitex moves in 0.1 Toman."""
+def _price_format(p: Decimal, most: int = 8) -> str:
+    """Keep the decimals a price really has (up to `most`): 45,380.5 or 0.13456."""
     exp = -p.normalize().as_tuple().exponent
-    return TOMAN if exp <= 0 else TOMAN + "." + "0" * min(exp, most)
+    return WHOLE if exp <= 0 else WHOLE + "." + "0" * min(exp, most)
 
 
-def fills_filename(now: datetime, minutes: int, simulation: str = "tmn") -> str:
-    """The first simulation keeps the old name; the others carry theirs (fills-usdt-…)."""
-    tag = "" if simulation == "tmn" else f"{simulation}-"
-    return f"fills-{tag}{_local(now, minutes):%Y-%m-%d-%H%M}.xlsx"
+def fills_filename(now: datetime, minutes: int) -> str:
+    return f"fills-{_local(now, minutes):%Y-%m-%d-%H%M}.xlsx"
 
 
-def fills_xlsx(rows: Iterable[dict], tz_offset_minutes: int = 0, ccy: str = "TMN") -> bytes:
+def fills_xlsx(rows: Iterable[dict], tz_offset_minutes: int = 0, ccy: str = "USDT") -> bytes:
     """One sheet, "Fills": every fill, newest first, with the same columns as the Fills table.
-    `ccy`: the simulation's currency (titles and number formats; Toman is whole numbers)."""
+    `ccy`: the quote currency, for the column titles."""
     minutes = clamp_offset(tz_offset_minutes)
-    toman = ccy == "TMN"
-    money, signed = (TOMAN, SIGNED_TOMAN) if toman else (MONEY, SIGNED_MONEY)
+    money, signed = MONEY, SIGNED_MONEY
     wb = Workbook()
     ws = wb.active
     ws.title = "Fills"
@@ -66,7 +62,7 @@ def fills_xlsx(rows: Iterable[dict], tz_offset_minutes: int = 0, ccy: str = "TMN
         ("Side", 7, None),
         (f"Price ({ccy})", 17, None),       # per row: keeps the price's own decimals
         ("Quantity", 16, "General"),
-        ("Toman" if toman else ccy, 15, money),
+        (ccy, 15, money),
         (f"Fee ({ccy})", 12, money),
         ("Liquidity", 10, None),
         ("Reason", 11, None),
@@ -106,7 +102,7 @@ def fills_xlsx(rows: Iterable[dict], tz_offset_minutes: int = 0, ccy: str = "TMN
         for i, (_, _, fmt) in enumerate(headers, start=1):
             if fmt:
                 ws.cell(row=row, column=i).number_format = fmt
-        ws.cell(row=row, column=6).number_format = _price_format(Decimal(r["price"]), 2 if toman else 8)
+        ws.cell(row=row, column=6).number_format = _price_format(Decimal(r["price"]))
 
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(ws.max_row, 1)}"

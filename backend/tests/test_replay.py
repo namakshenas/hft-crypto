@@ -79,7 +79,7 @@ def test_settings_overrides_keep_each_setting_type():
     assert s.mm.min_price_move_pct == D("0") and isinstance(s.mm.min_price_move_pct, D)
     assert s.mm.stop_loss_confirm_ticks == 1 and isinstance(s.mm.stop_loss_confirm_ticks, int)
     assert s.local_exchanges == ["nobitex", "wallex"] and s.coins == ["BTC", "ETH"]
-    assert s.capital_for("wallex") == D("100000000")
+    assert s.capital_for("wallex") == D("300")
     with pytest.raises(SystemExit):
         settings_for(d, {"no_such_setting": "1"})
     with pytest.raises(SystemExit):

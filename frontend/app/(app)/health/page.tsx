@@ -26,8 +26,7 @@ export default function HealthPage() {
   // Stale = missed at least one tick. A healthy exchange is up to one interval + one tick old
   // when shown, so the 15 s quote limit would flag it while nothing is wrong.
   const staleAfter = meta.fetch_interval_seconds * 2 + 5;
-  // Traffic at the pace of the last minute. The server's traffic is limited, and both
-  // simulations download: this is the share of the one on screen.
+  // Traffic at the pace of the last minute. The server's traffic is limited.
   const perHour = h.exchanges.reduce((s, e) => s + (e.download_bytes_last_minute ?? 0), 0) * 60;
 
   return (
@@ -51,7 +50,7 @@ export default function HealthPage() {
               <TableHead className="text-right">Books</TableHead>
               <TableHead className="text-right" title="Recent-trades calls in the last minute / budget per minute">Trades calls</TableHead>
               <TableHead className="text-right" title="1-minute price-history calls in the last minute / budget per minute (the lively market check)">Price history</TableHead>
-              <TableHead className="text-right" title="Downloaded from this exchange by this simulation: at the pace of the last minute, and since the backend started">Download</TableHead>
+              <TableHead className="text-right" title="Downloaded from this exchange: at the pace of the last minute, and since the backend started">Download</TableHead>
               <TableHead className="text-right">Errors</TableHead>
               <TableHead className="text-right">In a row</TableHead>
               <TableHead>Last error</TableHead>

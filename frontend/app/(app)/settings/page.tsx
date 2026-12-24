@@ -59,11 +59,8 @@ const feePct = (fraction: string) => pct(Number(fraction) * 100, 2, false);
 
 function sections(m: Meta) {
   const mm = m.mm, p = m.paper;
-  // Some explanations quote results measured on the Toman pairs. They are shown only there: the
-  // other simulation is on its own and has no such history yet.
-  const measured = m.simulation.quote_ccy === "TMN";
   // what a buy by our bid and a sale at market cost in fees (maker + taker, % of the order), on
-  // the cheapest and the dearest exchange of this simulation
+  // the cheapest and the dearest exchange
   const exitFees = m.local_exchanges.map((ex) => m.exchanges[ex]).filter(Boolean)
     .map((c) => (Number(c.maker_fee) + Number(c.taker_fee)) * 100);
   const feesLow = exitFees.length ? Math.min(...exitFees) : 0, feesHigh = exitFees.length ? Math.max(...exitFees) : 0;
@@ -92,7 +89,7 @@ function sections(m: Meta) {
         : "Off: a market is bid whoever started its recent trades. Above 0, a market gets no bid while buyers started less than this share of its own recent trades (the Buyers column on Markets). Switched off after replaying the stored order books and trades: the run did better without it." },
     { label: "Lively market check", key: "mm.min_price_move_pct", value: Number(mm.min_price_move_pct) > 0 ? `${pct(mm.min_price_move_pct, 2, false)} / min` : "off",
       help: Number(mm.min_price_move_pct) > 0
-        ? <>A market gets a new bid only while its own price has been moving: the typical change from one minute to the next (the root mean square of the % changes between its 1-minute closing prices) over the last {mm.price_move_window_minutes} min must be at least this. A price that jumps back and forth means trades on both sides, so after our bid fills our ask fills too; a still price means the bid fills and then nothing happens until the timeout. Status &quot;still price: …&quot;, and the Price move column on Markets. Coin held is still sold. The numbers come from each exchange&apos;s own 1-minute price history of that market (the table below shows the calls per minute); an exchange without one is not held back.{measured && " On the 691 round trips of 8–11 Dec, buys under 0.25% made −1.86M Toman and the others +2.25M: a replay, not a live result."}</>
+        ? <>A market gets a new bid only while its own price has been moving: the typical change from one minute to the next (the root mean square of the % changes between its 1-minute closing prices) over the last {mm.price_move_window_minutes} min must be at least this. A price that jumps back and forth means trades on both sides, so after our bid fills our ask fills too; a still price means the bid fills and then nothing happens until the timeout. Status &quot;still price: …&quot;, and the Price move column on Markets. Coin held is still sold. The numbers come from each exchange&apos;s own 1-minute price history of that market (the table below shows the calls per minute); an exchange without one is not held back.</>
         : "Off: a market is bid whatever its price did before. Above 0, a market gets a new bid only while the typical change of its own price from one minute to the next is at least this." },
     { label: "Price move window", key: "mm.price_move_window_minutes", value: `${mm.price_move_window_minutes} min`,
       help: "How far back the lively market check looks. Each market is measured again about every 2 minutes; a measure older than 10 minutes is forgotten (then: no new bid until it is measured again)." },
@@ -133,7 +130,7 @@ function sections(m: Meta) {
       help: "Coin still held this long is sold at market: walking the bids, taker fee. Equal to the hold limit = straight to the market sale." },
     { label: softPhase ? "Soft stop" : "Stop loss", key: "mm.stop_loss_pct", value: pct(mm.stop_loss_pct, 1, false),
       help: softPhase
-        ? `When selling the coin held at market now would lose this share of its cost, nothing is sold at market. While the loss is that large the market gets no new bid and its ask follows the best ask even below break-even: a maker sale (shown as "stop loss · maker"), which saves crossing the gap and the taker fee. When the loss shrinks again the ask goes back to break-even. ${stopFees}${measured ? " Why not sell at market here: on 8–10 Dec such sales went through 1.65% under the buy price while the last trade was 1.11% under it, and an hour later the price was above the sale price in 18 of 20." : ""}`
+        ? `When selling the coin held at market now would lose this share of its cost, nothing is sold at market. While the loss is that large the market gets no new bid and its ask follows the best ask even below break-even: a maker sale (shown as "stop loss · maker"), which saves crossing the gap and the taker fee. When the loss shrinks again the ask goes back to break-even. ${stopFees}`
         : `When selling the coin held at market now would lose this share of its cost, it is sold at market. ${stopFees} (No soft phase: the hard stop is set to the same value.)` },
     { label: "Hard stop", key: "mm.hard_stop_loss_pct", value: softPhase ? pct(mm.hard_stop_loss_pct, 1, false) : "same",
       help: softPhase
@@ -158,7 +155,7 @@ function sections(m: Meta) {
       help: "The balance of the memory: a round trip counts half as much after this long, a quarter after twice as long. Short = follows the last few trips (and their luck); long = slow to notice that a market changed. A market pushed out by its losses is tried again as they fade." },
     { label: "Proven markets", key: "mm.proven_min_trips", value: provenOn ? `${num(mm.proven_min_trips, 0)} trips` : "off",
       help: provenOn
-        ? <>A market is judged on its own record once it has this many round trips in its memory: it gets a new bid only while its memory is above the level in the next row. Otherwise it is switched off (status &quot;switched off: …&quot;, &quot;off&quot; in the Memory column on Markets); coin it holds is still sold. Trips fade with the memory half-life, so the count is not a plain count: three trips from an hour ago count as 2.9, a trip from {halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "any time"} ago as {halfLife > 0 ? "half" : "one"}. {halfLife > 0 ? "That fading is also the second chance: a switched-off market drops under this number again and is tried once more." : "With a memory that never forgets, a switched-off market stays off."}{measured && " Replayed on the 645 round trips of 8–11 Dec, this turned +0.41M Toman into +0.94M."}</>
+        ? <>A market is judged on its own record once it has this many round trips in its memory: it gets a new bid only while its memory is above the level in the next row. Otherwise it is switched off (status &quot;switched off: …&quot;, &quot;off&quot; in the Memory column on Markets); coin it holds is still sold. Trips fade with the memory half-life, so the count is not a plain count: three trips from an hour ago count as 2.9, a trip from {halfLife > 0 ? `${num(mm.learning_half_life_hours, 0)} h` : "any time"} ago as {halfLife > 0 ? "half" : "one"}. {halfLife > 0 ? "That fading is also the second chance: a switched-off market drops under this number again and is tried once more." : "With a memory that never forgets, a switched-off market stays off."}</>
         : "Off: a market is never switched off by its own record. From 1 up, a market with that many round trips in its memory gets a new bid only while its memory is above the level in the next row." },
     { label: "Memory needed", key: "mm.proven_min_memory_pct", value: provenOn ? `above ${pct(mm.proven_min_memory_pct, 2, false)}` : "—",
       help: "The level a judged market's memory must stay above to keep getting bids. 0 = its remembered round trips must have earned more than they lost. The memory is the same number as the Memory column on Markets." },
@@ -168,7 +165,7 @@ function sections(m: Meta) {
 
   const edgeHalfLife = Number(mm.adaptive_edge_half_life_hours);
   const order = Number(mm.order_size_tmn);
-  const priorTmn = Number(mm.adaptive_edge_prior_orders) * order;
+  const priorSales = Number(mm.adaptive_edge_prior_orders) * order;
   // typical forced exits, as a share of one order: a sale at market (above), a stop loss about 2.5%
   const exitLoss = (order * exitPct) / 100, stopLoss = order * 0.025;
   const adaptive: Row[] = [
@@ -177,7 +174,7 @@ function sections(m: Meta) {
     { label: "Edge half-life", key: "mm.adaptive_edge_half_life_hours", value: edgeHalfLife > 0 ? `${num(mm.adaptive_edge_half_life_hours, 0)} h` : "never fades",
       help: "How fast it reacts and forgets: the losses and the sales both count half as much after this long. With no new forced exits the edge falls back to the minimum." },
     { label: "Prior orders", key: "mm.adaptive_edge_prior_orders", value: num(mm.adaptive_edge_prior_orders, 0),
-      help: <>This many orders of ordinary sales ({money(priorTmn)} {ccy()}) are always assumed on top, so one small exit changes nothing.{priorTmn > 0 ? <> With {num(mm.adaptive_edge_prior_orders, 0)} and no sales yet: one sale at market (about −{money(exitLoss)}) gives {pct((exitLoss * 100) / priorTmn, 2, false)}, three give {pct((exitLoss * 300) / priorTmn, 2, false)}, one stop loss (about −{money(stopLoss)}) gives {pct((stopLoss * 100) / priorTmn, 2, false)}.</> : null}</> },
+      help: <>This many orders of ordinary sales ({money(priorSales)} {ccy()}) are always assumed on top, so one small exit changes nothing.{priorSales > 0 ? <> With {num(mm.adaptive_edge_prior_orders, 0)} and no sales yet: one sale at market (about −{money(exitLoss)}) gives {pct((exitLoss * 100) / priorSales, 2, false)}, three give {pct((exitLoss * 300) / priorSales, 2, false)}, one stop loss (about −{money(stopLoss)}) gives {pct((stopLoss * 100) / priorSales, 2, false)}.</> : null}</> },
   ];
 
   const capital: Row[] = [
@@ -198,15 +195,9 @@ function sections(m: Meta) {
       help: "No order, buy or sell, under the exchange's own smallest order (the table below shows it per exchange). A leftover worth less than that is not sold on its own: it gets no ask, no sale at market, and the hold limits and stops leave it alone. It is sold together with that market's next buy, and the hold limits then count from that buy." },
   ];
 
-  const sim = m.simulation;
-  const others = m.simulations.filter((x) => x.id !== sim.id).map((x) => x.name);
   const markets: Row[] = [
-    { label: "Simulation", key: "SIMULATION (environment)", value: sim.name,
-      help: <>The simulation these pages show: every market here is a coin against {ccyName()}. Each simulation is a program of its own with its own paper money, fills and database{others.length ? <> (the other: {others.join(", ")})</> : null}; nothing is shared or converted between them. Switch with the button beside the title. Defined under <span className="font-mono">simulations</span> in config.yaml, where a simulation can override any value on this page for itself.</> },
-    { label: "Quote currency", key: `simulations.${sim.id}.quote`, value: sim.quote_ccy,
-      help: `Prices, balances, fees and PnL of this simulation are all in ${ccyName()}. The settings whose names end in _tmn are amounts in this currency.` },
-    { label: "Tick offset", key: "tick_offset_seconds", value: m.tick_offset_seconds ? `${m.tick_offset_seconds} s` : "none",
-      help: "Ticks sit on the clock, one every fetch interval, this long after the round time. So this simulation's requests to an exchange always fall between the other simulation's instead of on top of them (both call from the same address)." },
+    { label: "Quote currency", value: m.quote_ccy,
+      help: `Every market is a coin against ${ccyName()}: prices, balances, fees and PnL are all in ${ccyName()}. The settings whose names end in _tmn are amounts in this currency.` },
     { label: "Local exchanges", key: "LOCAL_EXCHANGES (.env)", value: list(m.local_exchanges),
       help: `Iranian exchanges, quoted in ${ccyName()}. Each one is run separately; nothing is compared between them.` },
     { label: "Coins", key: "COINS (.env)", value: list(m.coins),
@@ -270,7 +261,7 @@ export default function SettingsPage() {
 
       <Section
         title="Local exchanges"
-        description="Fees are each exchange's own for a basic user (level 1, no volume discount), for the pairs of this simulation. Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit; the simulations call from the same address and share it, so each has its own budgets."
+        description={`Fees are each exchange's own for a basic user (level 1, no volume discount), for its ${ccyName()} pairs. Round trip = 2 maker fills; gap needed = round trip + the edge in effect now (live: it rises after forced exits). Request budgets keep each exchange's rate limit.`}
       >
         <Table>
           <TableHeader>

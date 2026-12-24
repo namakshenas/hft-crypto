@@ -1,9 +1,6 @@
-// Same-origin proxy to the FastAPI backends: /api/* -> <backend of the chosen simulation>/api/*.
-// Every simulation is a backend of its own (lib/sim.ts); the login (/api/auth/*) always goes to
-// the first one, and its session cookie is valid on all of them (same SESSION_SECRET).
+// Same-origin proxy to the FastAPI backend: /api/* -> BACKEND_URL/api/*.
 // Streams responses (needed for the SSE feed) and passes cookies both ways.
 import type { NextRequest } from "next/server";
-import { SIM_COOKIE, SIM_HEADER, backendFor } from "@/lib/sim";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +9,7 @@ const DROP_RESPONSE = new Set(["content-encoding", "content-length", "transfer-e
 
 async function handle(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;
-  const sim = path[0] === "auth" ? "default" : request.headers.get(SIM_HEADER) ?? request.cookies.get(SIM_COOKIE)?.value;
-  const backend = backendFor(sim);
-  // 409: the cookie names a simulation this server does not run; the page goes back to the picker.
-  if (!backend) return Response.json({ detail: "Unknown simulation" }, { status: 409 });
+  const backend = process.env.BACKEND_URL ?? "http://localhost:8000";
   const target = new URL(`/api/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, backend);
 
   const headers = new Headers();

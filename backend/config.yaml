@@ -13,65 +13,17 @@ market_status_refresh_seconds: 300
 symbol_fallbacks:
   GRAM: [TON]
 
-# Simulations. Each one runs as its own backend process (SIMULATION=<id> in its environment; the
-# first one below is the default) with its own database (the first: POSTGRES_DB, the others:
-# POSTGRES_DB_<id>), on the pairs of ONE quote currency: <coin>/Toman or <coin>/USDT. They share
-# nothing: no data of one is read by the other, and nothing is converted between currencies.
-# A simulation's block may override any key of this file for itself (paper, mm, exchanges, ...).
-# Amounts (the keys ending in _tmn) are in the simulation's own currency: USDT in the USDT one.
-simulations:
-  tmn:
-    name: Toman pairs
-    quote: TMN
-  usdt:
-    name: USDT pairs
-    quote: USDT
-    # Its ticks start 5 s after the Toman simulation's, so the two don't call an exchange at once.
-    tick_offset_seconds: 5
-    # An independent simulation: every amount here is chosen in USDT on its own, none is
-    # converted from another simulation's.
-    # - 300 USDT per exchange at the start (the user's choice, 15 Dec 2026).
-    # - One order, and the most coin held per market, is 20 USDT: with 12 coins even one order
-    #   held in every market is 240 of the 300, and it is far above the exchanges' own minimum
-    #   order (0.5 to 1 USDT).
-    # - Minimum buy 10 USDT (the user's choice): half an order. A bid fills from trades only
-    #   when they add up to 10 USDT, and only a holding of 10 USDT or less is topped up.
-    paper:
-      capital_per_exchange_tmn: 300
-    mm:
-      order_size_tmn: 20
-      max_inventory_tmn: 20
-      min_buy_tmn: 10
-      # Smallest sell order 5 USDT on every exchange (the user's choice, 16 Dec 2026): above the
-      # exchanges' own minimum (0.5 to 1 USDT). Coin worth less is not sold on its own.
-      min_sell_tmn: 5
-      # Steady bids (the user's choice, 21 Dec 2026): no new bid for 6 hours in a market whose
-      # best bid fell more than 4% under its level of the minute before. On 20 Dec the Wallex
-      # LTC bid went from 43.77 to 36.01 for 20 seconds and the hard stop sold there (-2.36
-      # USDT); that book did it 90 times in 6 days, Wallex ADA 262 times, Nobitex never.
-      max_bid_drop_pct: 4
-      bid_drop_block_hours: 6
-    # Fees of the USDT pairs: each exchange's own table for a basic user (level 1), all of them
-    # written here. The request budgets are the one thing that has to fit beside the other
-    # simulation: both call the exchanges from the same IP, so an exchange's limit is split.
-    exchanges:
-      nobitex:
-        fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1
-        # trades: 60/minute allowed, the Toman simulation uses 36; 36 + 12 = 80%.
-        # Books: 72 a minute here + 72 in the Toman simulation of the 300 allowed.
-        trade_requests_per_minute: 12
-        max_quoted_markets: 1
-      wallex:
-        fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1 (0 to 500,000 USDT)
-        # 600/minute allowed. Books 72 + trades 36 + price history 6 here, and 72 + 60 + 6 in
-        # the Toman simulation: 252.
-        trade_requests_per_minute: 36
-
+# Every market is <coin>/USDT on one local exchange. Amounts (the keys ending in _tmn: the names
+# are from when the app ran Toman pairs, and the database columns have them too) are in USDT.
+# - 300 USDT per exchange at the start (the user's choice, 15 Dec 2026).
+# - One order, and the most coin held per market, is 20 USDT: with 12 coins even one order held
+#   in every market is 240 of the 300, and it is far above the exchanges' own smallest order
+#   (0.5 to 1 USDT).
 paper:
   # Starting capital of EACH local exchange (total = this x the number of LOCAL_EXCHANGES).
   # Set to 0 to use starting_capital_tmn + capital_split below instead.
-  capital_per_exchange_tmn: 100000000
-  starting_capital_tmn: 100000000
+  capital_per_exchange_tmn: 300
+  starting_capital_tmn: 600
   # Share of starting_capital_tmn per local exchange (only when capital_per_exchange_tmn is 0).
   # Missing exchanges get an equal split of whatever is left; empty = equal split.
   capital_split: {}
@@ -79,28 +31,29 @@ paper:
 # Market making (paper). Every market is ONE coin on ONE exchange, on its own: only that
 # exchange's own order book and its own recent trades are used. No other exchange, no fair
 # price, no comparison between exchanges. Spot only (no leverage, no short): it starts with
-# its own currency (Toman, or USDT in the USDT simulation), buys with a resting bid and sells what
-# it holds with a resting ask.
+# USDT, buys with a resting bid and sells what it holds with a resting ask.
 # See backend/app/mm.py.
 mm:
-  # Toman per quote (each bid / ask).
-  order_size_tmn: 5000000
+  # USDT per quote (each bid / ask).
+  order_size_tmn: 20
   # At most this much coin per market, at cost: no new bid beyond it. One order size = a market
   # that already holds its order gets no second bid (buying more into a falling market is where
   # most of the forced exits came from). A small partial fill is topped up to one order.
-  max_inventory_tmn: 5000000
-  # Smallest buy, in Toman. No bid for less (a top-up of a partly filled order included), and a
+  max_inventory_tmn: 20
+  # Smallest buy, in USDT (10 = half an order, the user's choice). No bid for less (a top-up of a partly filled order included), and a
   # resting bid is filled by the market's new trades only when they add up to at least this
   # much at or below its price; smaller trades buy nothing. A book that trades through the bid
   # fills it in full. Sells are never held back by it. At most order_size_tmn; 0 = off.
-  min_buy_tmn: 500000
+  min_buy_tmn: 10
   # Smallest sell order of our own. 0 = off: only the exchange's own smallest order applies (read
   # from the exchange, see adapters). Above 0, the larger of the two: coin held that is worth
   # less at the best bid gets no ask and is not sold at market; the hold limits and the stops
   # leave it alone, and it is sold together with that market's next buy. It is about the ORDER
   # we place, not about each fill: an ask for a whole order can still be filled in small
   # pieces. At most half of order_size_tmn.
-  min_sell_tmn: 0
+  # 5 USDT on every exchange (the user's choice, 16 Dec 2026): above the exchanges' own smallest
+  # order (0.5 to 1 USDT).
+  min_sell_tmn: 5
   # Quotes sit one price step inside the best bid and ask. Quote only when that captured gap
   # (our ask - our bid) is at least 2 maker fees (buy + sell) + min_edge_pct, and the book's own
   # gap is at most max_spread_pct (a wider book is a dead market).
@@ -108,12 +61,12 @@ mm:
   max_spread_pct: 3.0
   # Adaptive edge. min_edge_pct is the lowest edge; per exchange the edge in effect rises to
   # what would have paid for that exchange's own recent forced exits:
-  #   their losses / (Toman brought in by its ordinary ask sales + prior orders x order size)
+  #   their losses / (USDT brought in by its ordinary ask sales + prior orders x order size)
   # never above adaptive_edge_max_pct (at or below min_edge_pct = off, the edge stays fixed).
   # Losses and sales both halve every adaptive_edge_half_life_hours (0 = never), so without new
   # forced exits the edge falls back. adaptive_edge_prior_orders ordinary sales are assumed on
-  # top, so one small exit changes nothing: with 10, one market exit (about -40,000) gives
-  # 0.08% (no change), three give 0.24%, one stop loss (about -125,000) gives 0.25%.
+  # top, so one small exit changes nothing: with 10, one market exit (about 0.8% of an order)
+  # gives 0.08% (no change), three give 0.24%, one stop loss (about 2.5% of an order) 0.25%.
   adaptive_edge_max_pct: 0.3
   adaptive_edge_half_life_hours: 2
   adaptive_edge_prior_orders: 10
@@ -125,8 +78,8 @@ mm:
   # read as buyer-started (price above the trade before it) or seller-started (below it); no bid
   # while buyers are less than this share of them (sellers dominate: the bid would fill and the
   # ask would not). 0 = off.
-  # Off since 12 Dec 2026 (it was 40): replaying the stored books and trades of 8-11 Dec, the
-  # run did better without it on each of the three days and on the day after (see CLAUDE.md).
+  # Off since 12 Dec 2026 (it was 40): replayed over the stored books and trades, the run did
+  # better without it (see CLAUDE.md).
   min_buyer_share_pct: 0
   # Depth check. No bid where the bid side is too thin: when selling one order straight back
   # into the current bids (walking them, as the mark and the stop loss do) would bring an
@@ -156,9 +109,8 @@ mm:
   #   sale, reason stop_loss). When the loss shrinks again the ask goes back to break-even.
   # - hard_stop_loss_pct, the hard stop: sell everything at market (taker fee). Never less
   #   than the soft stop; equal = no soft phase (a market sale at stop_loss_pct, as before).
-  # Why two: of the 20 market sales at the 2% stop on 8-10 Dec, the sale was 1.65% under our
-  # buy price while the last trade was 1.11% under it, and the price was back above our sale
-  # price an hour later in 18 of them (it reached break-even within the hold time in 11).
+  # Why two: a market sale at the first 2% crosses the gap at the taker fee, often just before
+  # the price comes back; replayed, a single 2% market stop and a soft stop at 1% both did worse.
   stop_loss_pct: 2.0
   hard_stop_loss_pct: 4.0
   # Both stops act only when the loss is still there on this many ticks in a row (2 = it is
@@ -171,7 +123,7 @@ mm:
   # falling market isn't bought straight back. 0 = off.
   reentry_cooldown_minutes: 10
   # Memory (learning). Every market remembers how its own finished round trips ended: their
-  # average result in % of the Toman bought (a win at the minimum gap is about +0.1, a market
+  # average result in % of the USDT bought (a win at the minimum gap is about +0.1, a market
   # exit about -0.8). learning_weight x that average is added to the market's edge: a market
   # that lost needs a gap that much wider before it is bid again, one that earned ranks higher
   # (a good memory never lowers the gap needed). 0 = off.
@@ -186,8 +138,7 @@ mm:
   # trips in its memory (faded ones count less; 0 = off): it gets a new bid only while its
   # memory is above proven_min_memory_pct. Coin it holds is still sold. Its trips fade with
   # learning_half_life_hours, so a market that was switched off drops under proven_min_trips
-  # and is tried again (never, with a half-life of 0). Replayed on the 645 round trips of
-  # 8-11 Dec, this turned +0.41M into +0.94M (3 trips, above 0).
+  # and is tried again (never, with a half-life of 0).
   proven_min_trips: 3
   proven_min_memory_pct: 0
 
@@ -197,49 +148,48 @@ mm:
   # price_move_window_minutes must be at least min_price_move_pct. A price that jumps back and
   # forth = trades on both sides, so our ask fills after our bid; a still price = the bid fills
   # and then nothing happens until the timeout. 0 = off. Coin held is always still sold.
-  # On the 691 round trips of 8-11 Dec, buys under 0.25 made -1.86M Toman, the others +2.25M.
-  # 0.20 since 12 Dec 2026 (it was 0.25), to trade more in quiet hours. In the replay of 8-11 Dec
-  # 0.20 made a little less than 0.25 (+2.87M against +3.21M in 72 h) with 19% more buying.
+  # 0.20: replayed over 16-20 Dec 2026, it did better than 0.15, 0.25 and 0.30 (see CLAUDE.md).
   min_price_move_pct: 0.20
   price_move_window_minutes: 60
   # Steady bids. A market whose best bid suddenly falls more than max_bid_drop_pct under its own
   # level of the minute before (the median of its last 6 best bids) gets no new bid for
   # bid_drop_block_hours (at most 24). In some books one maker's bid vanishes for a few seconds
   # many times a day and the next bid is far below: coin held then looks like a large loss and
-  # the hard stop sells it at that price. Only new bids are held back, never a sale. 0 = off
-  # (here: these collapses are rare and shallow on the Toman pairs, and it was not replayed there).
-  max_bid_drop_pct: 0
+  # the hard stop sells it at that price. Only new bids are held back, never a sale. 0 = off.
+  # 4% and 6 hours (the user's choice, 21 Dec 2026): on 20 Dec the Wallex LTC bid went from 43.77
+  # to 36.01 for 20 seconds and the hard stop sold there (-2.36 USDT); that book did it 90 times
+  # in 6 days, Wallex ADA 262 times, Nobitex never.
+  max_bid_drop_pct: 4
   bid_drop_block_hours: 6
   # Order-book levels kept from each fetch (imbalance, and the sell price of a market exit).
   # No extra requests: the books are downloaded anyway.
   depth_levels: 20
 
-# Fees (fractions, 0.0025 = 0.25%) are each exchange's own table for a BASIC user: level 1, no
-# VIP, no volume discount (read on 15 Dec 2026 from their fee tables). The values here are the
-# TOMAN pairs; the USDT pairs' fees are under simulations.usdt above. A real account that trades
-# as much as the simulation would move to cheaper levels, so this is the careful end.
+# Fees (fractions, 0.0010 = 0.10%) are each exchange's own table of its USDT pairs for a BASIC
+# user: level 1, no VIP, no volume discount (read on 15 Dec 2026 from their fee tables).
 # Resting quotes pay the maker fee; a market exit (timeout / stop loss) pays the taker fee.
 # trade_requests_per_minute: budget for recent-trades calls (one per quoted market per tick).
 # max_requests_per_minute: overall cap on every request to that exchange (0 = none). Order books
-# are one request per market per tick (12 coins = 72 a minute on each exchange, per simulation):
-# only the markets we trade are downloaded, never an exchange's all-markets answer.
+# are one request per market per tick (12 coins = 72 a minute on each exchange): only the
+# markets we trade are downloaded, never an exchange's all-markets answer.
 # history_requests_per_minute: budget for 1-minute price-history calls (the lively-market check;
 # one market per call, each market about every 2 minutes). Default 6; 0 = no calls, and then the
 # check is not applied on that exchange.
 exchanges:
   nobitex:
-    fees: {maker: 0.0025, taker: 0.0025}      # Toman pairs, level 1
+    fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1
     # Nobitex docs: recent trades 60 requests/minute, order book 300/minute, price history
-    # (/market/udf/history) 60/minute (per IP). Books: 72 a minute here + 72 in the USDT simulation.
-    trade_requests_per_minute: 36
+    # (/market/udf/history) 60/minute (per IP). Books 72 a minute, trades 12, price history 6.
+    # One market quoted at a time: its USDT books are almost always too narrow to pay the fees.
+    trade_requests_per_minute: 12
     history_requests_per_minute: 6
-    max_quoted_markets: 4
+    max_quoted_markets: 1
     symbol_map: {}
   wallex:
-    fees: {maker: 0.0025, taker: 0.0030}      # Toman pairs, level 1 (0 to 100M Toman)
+    fees: {maker: 0.0010, taker: 0.0013}      # USDT pairs, level 1 (0 to 500,000 USDT)
     # Wallex answers with x-ratelimit-limit: 600. No limit is documented for its price history.
-    # Books 72 + trades 60 + price history 6 a minute here; with the USDT simulation's 114: 252.
-    trade_requests_per_minute: 60
+    # Books 72 + trades 36 + price history 6 a minute = 114.
+    trade_requests_per_minute: 36
     history_requests_per_minute: 6
     max_quoted_markets: 4
     symbol_map: {}

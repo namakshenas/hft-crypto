@@ -121,8 +121,6 @@ function ResetButton() {
     return () => clearTimeout(t);
   }, [armed]);
 
-  // Only the simulation on screen is reset (each has its own database); say which one.
-  const name = useLive().meta?.simulation.name ?? "this simulation";
   async function reset() {
     setBusy(true);
     try {
@@ -131,7 +129,7 @@ function ResetButton() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirm: "RESET" }),
       });
-      toast.success(`${name} reset`, { description: "All its paper fills deleted. Back to starting capital." });
+      toast.success("Simulation reset", { description: "All paper fills deleted. Back to starting capital." });
     } catch (e) {
       toast.error("Reset failed", { description: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -149,7 +147,7 @@ function ResetButton() {
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-xs text-muted-foreground">Delete all fills and history of {name}?</span>
+      <span className="text-xs text-muted-foreground">Delete all fills and history?</span>
       <Button variant="destructive" size="sm" onClick={reset} disabled={busy}>
         {busy ? "Resetting…" : "Confirm reset"}
       </Button>

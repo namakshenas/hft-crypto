@@ -16,9 +16,6 @@ set -a; . ./.env; set +a
 export POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 export BACKEND_URL="${BACKEND_URL:-http://localhost:${BACKEND_PORT:-8000}}"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
-# The second simulation (USDT pairs) is a second backend, with its own database.
-BACKEND_USDT_PORT="${BACKEND_USDT_PORT:-8001}"
-export BACKEND_URL_USDT="${BACKEND_URL_USDT:-http://localhost:${BACKEND_USDT_PORT}}"
 FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 
 # ---- prerequisites
@@ -75,7 +72,7 @@ fi
 # lsof lives in /usr/sbin, which isn't on every shell's PATH; the /dev/tcp probe needs no tool at all.
 LSOF="$(command -v lsof || echo /usr/sbin/lsof)"
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-for port in "$BACKEND_PORT" "$BACKEND_USDT_PORT" "$FRONTEND_PORT"; do
+for port in "$BACKEND_PORT" "$FRONTEND_PORT"; do
   pids=""
   [ -x "$LSOF" ] && pids="$("$LSOF" -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | tr '\n' ' ' || true)"
   if [ -n "$pids" ]; then
@@ -102,15 +99,11 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-# One backend per simulation. Reload only on app code and config (not .venv/ or tests/ changes).
-backend() {   # <simulation> <port>
-  (cd "$ROOT/backend" && SIMULATION="$1" exec .venv/bin/uvicorn app.api:app --reload --reload-dir app \
-    --reload-dir . --reload-include config.yaml --reload-include schema.sql --reload-exclude '.venv/*' --reload-exclude 'tests/*' \
-    --timeout-graceful-shutdown 2 --host 127.0.0.1 --port "$2") &
-  PIDS+=($!)
-}
-backend tmn "$BACKEND_PORT"
-backend usdt "$BACKEND_USDT_PORT"
+# Reload only on app code and config (not .venv/ or tests/ changes).
+(cd "$ROOT/backend" && exec .venv/bin/uvicorn app.api:app --reload --reload-dir app \
+  --reload-dir . --reload-include config.yaml --reload-include schema.sql --reload-exclude '.venv/*' --reload-exclude 'tests/*' \
+  --timeout-graceful-shutdown 2 --host 127.0.0.1 --port "$BACKEND_PORT") &
+PIDS+=($!)
 (cd "$ROOT/frontend" && exec npm run dev -- --port "$FRONTEND_PORT") &
 PIDS+=($!)
 
@@ -118,8 +111,7 @@ sleep 3
 cat <<MSG
 
   Frontend:  http://localhost:${FRONTEND_PORT}
-  API docs:  http://localhost:${BACKEND_PORT}/docs  (Toman pairs)
-             http://localhost:${BACKEND_USDT_PORT}/docs  (USDT pairs)
+  API docs:  http://localhost:${BACKEND_PORT}/docs
   Login:     ${ADMIN_USERNAME:-admin} / (ADMIN_PASSWORD in .env)
 
   Press Ctrl+C to stop.

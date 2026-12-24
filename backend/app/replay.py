@@ -101,7 +101,7 @@ def stored_book(key: Key, ts: float, bid: Decimal, ask: Decimal, bid_qty: Decima
         more_bids, more_asks = bids - bid_qty, bids * (1 - i) / (1 + i) - ask_qty   # each at least its best level
     bid_levels = ((bid, bid_qty), (bid - step, more_bids))
     ask_levels = ((ask, ask_qty), (ask + step, more_asks))
-    return Quote(exchange=key[0], symbol=key[1], quote_ccy="TMN", bid=bid, ask=ask, bid_qty=bid_qty,
+    return Quote(exchange=key[0], symbol=key[1], quote_ccy="USDT", bid=bid, ask=ask, bid_qty=bid_qty,
                  ask_qty=ask_qty, ts=_utc(ts), bid_depth=bid_qty + more_bids, ask_depth=ask_qty + more_asks,
                  bid_levels=bid_levels, ask_levels=ask_levels)
 
@@ -367,6 +367,11 @@ def _n(x, digits: int = 0, sign: bool = False) -> str:
     return f"{x:{'+' if sign else ''},.{digits}f}"
 
 
+def _m(x) -> str:
+    """An amount in USDT, signed: +1.570."""
+    return _n(x, 3, True)
+
+
 def print_table(rows: list[tuple[str, dict]]) -> None:
     width = max(len(name) for name, _ in rows) + 2
     days = max(len(r["days"]) for _, r in rows)
@@ -376,15 +381,15 @@ def print_table(rows: list[tuple[str, dict]]) -> None:
     print("-" * len(head))
     for name, r in rows:
         print(f"{name:{width}}{r['trips']:>6}{_n(r['won_pct']):>5}%{_n(r['forced_pct']):>7}%"
-              f"{_n(r['bought'] / 1_000_000):>8}M{_n(r['result'], sign=True):>12}{_n(r['per_day'], sign=True):>11}"
+              f"{_n(r['bought']):>9}{_m(r['result']):>12}{_m(r['per_day']):>11}"
               f"{_n(r['return_pct'], 3, True):>10}%{_n(r['profit_factor'], 2):>6}{r['open']:>6}  "
-              + "".join(f"{_n(d, sign=True):>11}" for d in r["days"]))
+              + "".join(f"{_m(d):>11}" for d in r["days"]))
 
 
 def print_endings(name: str, r: dict) -> None:
     print(f"\nHow the round trips ended ({name}):")
     for ending, (count, result) in sorted(r["endings"].items(), key=lambda kv: kv[1][1], reverse=True):
-        print(f"  {ending:<46}{count:>5}{_n(result, sign=True):>13}{_n(result / count, sign=True):>10}")
+        print(f"  {ending:<46}{count:>5}{_m(result):>13}{_m(result / count):>10}")
 
 
 def _worker(job: tuple[str, str, dict[str, str], float | None, float | None, bool]) -> tuple[str, Run]:
@@ -513,8 +518,8 @@ def main(argv: list[str] | None = None) -> None:
             minutes = sum(run.by_market[key].values()) or 1
             top = ", ".join(f"{count / minutes * 100:.0f}% {status}" for status, count in run.by_market[key].most_common(2))
             print(f"  {key[0]:<8} {key[1]:<5} {top:<70} | {run.last_status[key][:110]}")
-    print(f"\nAt the end: realized {_n(run.totals.get('realized_pnl'), sign=True)}, "
-          f"unrealized {_n(run.totals.get('unrealized_pnl'), sign=True)} (restored fills included).")
+    print(f"\nAt the end: realized {_m(run.totals.get('realized_pnl'))}, "
+          f"unrealized {_m(run.totals.get('unrealized_pnl'))} (restored fills included).")
 
 
 if __name__ == "__main__":

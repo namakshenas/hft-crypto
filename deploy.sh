@@ -253,11 +253,28 @@ pull_base_images() {
 pull_base_images
 
 # ---- build and start
+# Until 24 Dec 2026 the USDT pairs ran in a service of their own (backend-usdt) and the backend
+# service ran Toman pairs. The backend now writes the database that container wrote, so it must
+# be gone before the new backend starts: two writers would store every fill twice. It is
+# removed only after the build worked, so a failed build still leaves everything running.
+build_and_start() {
+  docker compose -f "$COMPOSE_FILE" build || return 1
+  local old
+  old="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
+                       --filter "label=com.docker.compose.service=backend-usdt" 2>/dev/null || true)"
+  if [ -n "$old" ]; then
+    say "Removing the former backend-usdt container (its data stays in the database)"
+    # shellcheck disable=SC2086
+    docker rm -f $old >/dev/null || return 1
+    docker image rm "${PROJECT}-backend-usdt" >/dev/null 2>&1 || true    # its image, no longer used
+  fi
+  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+}
 say "Building and starting containers"
-if ! docker compose -f "$COMPOSE_FILE" up -d --build --remove-orphans; then
+if ! build_and_start; then
   say "Build or start failed: trying once more in 20 s"
   sleep 20
-  docker compose -f "$COMPOSE_FILE" up -d --build --remove-orphans \
+  build_and_start \
     || die "Build or start failed (see above). If an image pull was refused (403 / denied / forbidden) or the mirror answered 5xx, Docker Hub or its mirror is blocked or down: try again in a few minutes, or set REGISTRY_MIRROR in .env to a Docker Hub mirror that works here."
 fi
 

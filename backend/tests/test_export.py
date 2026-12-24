@@ -25,10 +25,10 @@ def test_fills_sheet_has_every_fill_newest_first_as_numbers():
     assert [ws.cell(r, 1).value for r in (2, 3, 4)] == [3, 2, 1]            # newest first
     assert ws["B4"].value == datetime(2026, 12, 8, 13, 30)                 # Tehran wall clock
     assert ws["C2"].value == "Wallex" and ws["K2"].value == "stop loss" and ws["J2"].value == "taker"
-    assert ws["F4"].value == 14893.9 and ws["F4"].number_format == "#,##0.0"   # Nobitex 0.1 Toman kept
-    assert ws["F2"].number_format == "#,##0"
+    assert ws["F4"].value == 14893.9 and ws["F4"].number_format == "#,##0.0"   # a price keeps its own decimals
+    assert ws["F2"].number_format == "#,##0" and ws["F1"].value == "Price (USDT)" and ws["H1"].value == "USDT"
     assert ws["L4"].value is None                                          # a buy realizes nothing
-    assert ws["L3"].value == -1234.5 and ws["H2"].number_format == "#,##0"
+    assert ws["L3"].value == -1234.5 and ws["H2"].number_format == "#,##0.000"
     assert ws.freeze_panes == "A2" and ws.auto_filter.ref == "A1:N4"
 
 

@@ -17,10 +17,14 @@ HOURS_PER_YEAR = Decimal(24 * 365)      # crypto trades around the clock
 MIN_HOURLY_RETURNS = 12                 # fewer say nothing about Sharpe / Sortino
 MIN_ROUND_TRIPS = 10                    # fewer say nothing about the profit factor
 MIN_HOURS_RUNNING = Decimal("1")        # before that a return per day is noise
+MIN_VAR_HOURS = 20                      # value at risk at 95% needs at least one hour in its worst 5%
+MIN_HOURS_FOR_YEAR = Decimal("24")      # a pace measured over less than a day is not put on a year
+VAR_LEVEL = Decimal("0.05")             # the worst 5% of the hours (95% value at risk)
+DAYS_PER_YEAR = Decimal("365")
 
 # key: (label, weight, value rated 0, value rated 100). Break-even sits at 50 for the first three.
 # Earning comes first (70%). The drawdown weighs least: it is measured against the whole capital,
-# most of which sits in Toman, so a slow, steady loss still shows a small drawdown.
+# most of which sits in USDT, so a slow, steady loss still shows a small drawdown.
 RATINGS = {
     "return_per_day_pct": ("Return per day", Decimal("0.35"), Decimal("-0.25"), Decimal("0.25")),
     "profit_factor": ("Profit factor", Decimal("0.35"), Decimal("0.5"), Decimal("1.5")),
@@ -68,21 +72,84 @@ def drawdown(equity: list[tuple[datetime, Decimal]], start: Decimal) -> dict:
     }
 
 
+def underwater(equity: list[tuple[datetime, Decimal]], start: Decimal) -> dict:
+    """Time under water: how long the equity stayed below an earlier high (the starting capital
+    counts as one). A stretch runs from the last moment at the high until the equity is back at
+    it, or until now when it is not back yet."""
+    peak, peak_at, under = start, equity[0][0] if equity else None, False
+    longest = timedelta(0)
+    for ts, e in equity:
+        if e < peak:
+            under = True
+            continue
+        if under:
+            longest = max(longest, ts - peak_at)
+        peak, peak_at, under = e, ts, False
+    current = equity[-1][0] - peak_at if under else timedelta(0)
+    hours = lambda d: Decimal(str(d.total_seconds())) / 3600   # noqa: E731
+    return {"longest_drawdown_hours": hours(max(longest, current)), "current_drawdown_hours": hours(current)}
+
+
+def _period_returns(equity: list[tuple[datetime, Decimal]], start: Decimal, now: datetime, day: bool) -> list[Decimal]:
+    floor = (lambda t: t.replace(hour=0, minute=0, second=0, microsecond=0)) if day else \
+        (lambda t: t.replace(minute=0, second=0, microsecond=0))
+    running = floor(now)
+    closes: dict[datetime, Decimal] = {}
+    for ts, e in equity:
+        period = floor(ts)
+        if period < running:
+            closes[period] = e                  # equity is ordered: the last one of the period stays
+    out, prev = [], start
+    for period in sorted(closes):
+        if prev > 0:
+            out.append(closes[period] / prev - 1)
+        prev = closes[period]
+    return out
+
+
 def hourly_returns(equity: list[tuple[datetime, Decimal]], start: Decimal, now: datetime) -> list[Decimal]:
     """Return of each finished clock hour: the last equity of the hour against the hour before
     (the first hour against the starting capital). The hour still running is left out."""
-    this_hour = now.replace(minute=0, second=0, microsecond=0)
-    closes: dict[datetime, Decimal] = {}
-    for ts, e in equity:
-        hour = ts.replace(minute=0, second=0, microsecond=0)
-        if hour < this_hour:
-            closes[hour] = e                    # equity is ordered: the last one of the hour stays
-    out, prev = [], start
-    for hour in sorted(closes):
-        if prev > 0:
-            out.append(closes[hour] / prev - 1)
-        prev = closes[hour]
-    return out
+    return _period_returns(equity, start, now, day=False)
+
+
+def daily_returns(equity: list[tuple[datetime, Decimal]], start: Decimal, now: datetime) -> list[Decimal]:
+    """The same per finished calendar day (UTC, the clock the equity history is stored in)."""
+    return _period_returns(equity, start, now, day=True)
+
+
+def volatility(returns: list[Decimal]) -> Decimal | None:
+    """Standard deviation of the hourly returns, as a fraction of the capital."""
+    n = len(returns)
+    if n < MIN_HOURLY_RETURNS:
+        return None
+    mean = sum(returns, ZERO) / n
+    return (sum(((r - mean) ** 2 for r in returns), ZERO) / (n - 1)).sqrt()
+
+
+def value_at_risk(returns: list[Decimal]) -> tuple[Decimal | None, Decimal | None]:
+    """Historical, one hour, 95%, both as a loss (a positive fraction of the capital; 0 when even
+    the bad hours earned). Value at risk: the loss that only the worst 5% of the finished hours
+    went beyond. Expected shortfall: the average of those worst hours."""
+    n = len(returns)
+    if n < MIN_VAR_HOURS:
+        return None, None
+    worst = sorted(returns)[:max(1, int(n * VAR_LEVEL))]
+    return max(ZERO, -worst[-1]), max(ZERO, -sum(worst, ZERO) / len(worst))
+
+
+def streaks(trips: list[dict]) -> tuple[int, int]:
+    """Longest run of winning and of losing round trips, in the order they finished."""
+    best = worst = wins = losses = 0
+    for t in trips:
+        if t["result"] > 0:
+            wins, losses = wins + 1, 0
+        elif t["result"] < 0:
+            wins, losses = 0, losses + 1
+        else:
+            wins = losses = 0
+        best, worst = max(best, wins), max(worst, losses)
+    return best, worst
 
 
 def sharpe_sortino(returns: list[Decimal]) -> tuple[Decimal | None, Decimal | None]:
@@ -128,6 +195,7 @@ def trip_stats(trips: list[dict]) -> dict:
     losses = [t["result"] for t in trips if t["result"] < 0]
     gross_win, gross_loss = sum(wins, ZERO), -sum(losses, ZERO)
     n = len(trips)
+    bought = sum((t["bought_tmn"] for t in trips), ZERO)
     return {
         "count": n, "wins": len(wins), "losses": len(losses),
         "win_rate_pct": Decimal(len(wins)) / n * HUNDRED if n else None,
@@ -138,6 +206,12 @@ def trip_stats(trips: list[dict]) -> dict:
         "payoff_ratio": (gross_win / len(wins)) / (gross_loss / len(losses)) if wins and losses else None,
         "expectancy": (gross_win - gross_loss) / n if n else None,
         "median_minutes": median(t["minutes"] for t in trips) if trips else None,
+        "avg_minutes": sum((t["minutes"] for t in trips), ZERO) / n if n else None,
+        "max_minutes": max(t["minutes"] for t in trips) if trips else None,
+        "largest_win": max(wins) if wins else None,
+        "largest_loss": min(losses) if losses else None,
+        "bought": bought,                       # what these round trips bought, in all
+        "return_pct": (gross_win - gross_loss) / bought * HUNDRED if bought > 0 else None,
         "forced": sum(1 for t in trips if t["forced"]),
     }
 
@@ -149,10 +223,12 @@ def _group(trips: list[dict], *fields: str) -> list[dict]:
     return [{**dict(zip(fields, k)), **trip_stats(v)} for k, v in groups.items()]
 
 
-def performance(fills: list[dict], pnl: list[tuple[datetime, Decimal]], totals: dict, now: datetime) -> dict:
+def performance(fills: list[dict], pnl: list[tuple[datetime, Decimal]], totals: dict, now: datetime,
+                exposure: tuple[Decimal, Decimal] | None = None) -> dict:
     """`fills`: every stored fill, oldest first. `pnl`: (time, profit since the start = realized +
     unrealized) points, oldest first. `totals`: MarketMaker.totals() (starting capital, equity
-    now, realized, unrealized, fees).
+    now, realized, unrealized, fees). `exposure`: (average, highest) coin held at cost since the
+    first fill, when the store has it.
     Everything is measured from the first fill: before it the equity is the starting capital.
 
     The equity history is the profit history on top of the capital in use NOW. So a change of
@@ -170,9 +246,16 @@ def performance(fills: list[dict], pnl: list[tuple[datetime, Decimal]], totals: 
     dd = drawdown(equity, start)
     returns = hourly_returns(equity, start, now)
     sharpe, sortino = sharpe_sortino(returns)
+    vol = volatility(returns)
+    var, shortfall = value_at_risk(returns)
+    days = daily_returns(equity, start, now)
+    per_year = per_day * DAYS_PER_YEAR if per_day is not None and hours >= MIN_HOURS_FOR_YEAR else None
+    max_dd = dd["max_drawdown_tmn"]
+    avg_held, max_held = exposure if exposure is not None and started_at is not None else (None, None)
 
     trips, still_open = round_trips(fills)
     stats = trip_stats(trips)
+    win_streak, loss_streak = streaks(trips)
     enough = stats["count"] >= MIN_ROUND_TRIPS
     profit_factor = stats["gross_win"] / stats["gross_loss"] if enough and stats["gross_loss"] > 0 else None
     no_losses = enough and stats["gross_loss"] == 0 and stats["gross_win"] > 0
@@ -208,19 +291,43 @@ def performance(fills: list[dict], pnl: list[tuple[datetime, Decimal]], totals: 
         "fees_paid": fees, "pnl_before_fees": before_fees,
         "fees_share_pct": fees / before_fees * HUNDRED if before_fees > 0 else None,
         **dd,
+        **underwater(equity, start),
+        # the pace so far on a year (simple, not compounded): a scale for the ratios, not a forecast
+        "return_per_year_pct": per_year,
+        "calmar": per_year / dd["max_drawdown_pct"] if per_year is not None and max_dd > 0 else None,
+        "recovery_factor": net / max_dd if max_dd > 0 else None,
+        "volatility_hour_pct": vol * HUNDRED if vol is not None else None,
+        "volatility_year_pct": vol * HOURS_PER_YEAR.sqrt() * HUNDRED if vol is not None else None,
+        "var_95_hour_pct": var * HUNDRED if var is not None else None,
+        "var_95_hour": var * start if var is not None else None,
+        "shortfall_95_hour_pct": shortfall * HUNDRED if shortfall is not None else None,
+        "shortfall_95_hour": shortfall * start if shortfall is not None else None,
+        "daily_returns": len(days),
+        "best_day_pct": max(days) * HUNDRED if days else None,
+        "worst_day_pct": min(days) * HUNDRED if days else None,
+        "positive_days_pct": Decimal(sum(1 for r in days if r > 0)) / len(days) * HUNDRED if days else None,
+        # coin held at cost: how much of the capital was at risk in the market
+        "avg_exposure": avg_held, "max_exposure": max_held,
+        "avg_exposure_pct": avg_held / start * HUNDRED if avg_held is not None and start else None,
+        "max_exposure_pct": max_held / start * HUNDRED if max_held is not None and start else None,
+        "return_on_exposure_pct": net / avg_held * HUNDRED if avg_held else None,
         "sharpe": sharpe, "sortino": sortino, "hourly_returns": len(returns),
         "best_hour_pct": max(returns) * HUNDRED if returns else None,
         "worst_hour_pct": min(returns) * HUNDRED if returns else None,
         "positive_hours_pct": Decimal(sum(1 for r in returns if r > 0)) / len(returns) * HUNDRED if returns else None,
         "profit_factor": profit_factor, "no_losing_round_trips": no_losses,
         "round_trips": stats, "open_round_trips": still_open,
+        "round_trips_per_day": Decimal(stats["count"]) / (hours / 24) if hours >= MIN_HOURS_RUNNING else None,
+        "max_win_streak": win_streak, "max_loss_streak": loss_streak,
+        "turnover_per_day_x": (bought + sold) / start / (hours / 24) if start and hours >= MIN_HOURS_RUNNING else None,
         "fills": len(fills), "bought_tmn": bought, "sold_tmn": sold, "turnover_tmn": bought + sold,
         "pnl_per_turnover_bps": net / (bought + sold) * 10000 if bought + sold > 0 else None,
         "forced_sold_pct": forced_sold / sold * HUNDRED if sold > 0 else None,
         "by_ending": sorted(_group(trips, "ending"), key=lambda g: -g["count"]),
         "by_exchange": sorted(_group(trips, "exchange"), key=lambda g: g["result"], reverse=True),
         "by_market": sorted(_group(trips, "exchange", "symbol"), key=lambda g: g["result"], reverse=True),
-        "needs": {"hourly_returns": MIN_HOURLY_RETURNS, "round_trips": MIN_ROUND_TRIPS},
+        "needs": {"hourly_returns": MIN_HOURLY_RETURNS, "round_trips": MIN_ROUND_TRIPS, "var_hours": MIN_VAR_HOURS,
+                  "year_hours": MIN_HOURS_FOR_YEAR},
     }
 
 

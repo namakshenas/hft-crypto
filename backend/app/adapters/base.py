@@ -16,14 +16,12 @@ from ..config import Settings
 
 log = logging.getLogger(__name__)
 
-TMN = "TMN"
-
 
 @dataclass(frozen=True)
 class Quote:
     exchange: str
     symbol: str          # canonical coin from .env (e.g. GRAM)
-    quote_ccy: str       # TMN, or USDT in the USDT simulation
+    quote_ccy: str       # USDT
     bid: Decimal         # best bid (we sell here)
     ask: Decimal         # best ask (we buy here)
     bid_qty: Decimal | None   # quantity at the best bid
@@ -83,11 +81,9 @@ def quote_from_book(
     levels: int,
     ts: datetime,
     exchange_ts: datetime | None = None,
-    price_divisor: Decimal = Decimal("1"),
 ) -> Quote | None:
     """Build a Quote from order-book levels [(price, qty), ...], best level first.
 
-    `price_divisor` converts units (Nobitex quotes Toman markets in Rial: divide by 10).
     Returns None for an empty, zero or crossed book (treated as a closed market).
     """
     def clean(levels_in: Iterable[tuple[Any, Any]]) -> list[tuple[Decimal, Decimal]]:
@@ -96,7 +92,7 @@ def quote_from_book(
             p, q = to_dec(price), to_dec(qty)
             if p is None or q is None or p <= 0 or q <= 0:
                 continue
-            out.append((p / price_divisor, q))
+            out.append((p, q))
         return out
 
     b = clean(bids)
@@ -185,8 +181,6 @@ class BaseAdapter:
     where the exchange has it, the market's 1-minute price history (`fetch_closes`) and its
     order rules (`load_rules`: quantity step and smallest order)."""
 
-    quote_ccy: str = TMN
-    toman_suffix: str = "IRT"     # how the exchange writes Toman in a symbol (Wallex: TMN)
     max_concurrency: int = 6      # book requests in flight at once
     has_history: bool = False     # the adapter implements fetch_closes
     has_rules: bool = False       # the adapter implements load_rules
@@ -195,9 +189,9 @@ class BaseAdapter:
         self.name = name
         self.settings = settings
         self.client = client
-        # The simulation's quote currency: every market of this process is <coin>/<quote_ccy>.
+        # Every market is <coin>/<quote_ccy>: BTCUSDT.
         self.quote_ccy = settings.quote_ccy
-        self.suffix = self.toman_suffix if self.quote_ccy == TMN else self.quote_ccy
+        self.suffix = self.quote_ccy
         self._status_loaded_at = 0.0
         # Exchange-native symbols that are listed / tradable. None = unknown (try everything).
         self.tradable: set[str] | None = None
@@ -256,7 +250,7 @@ class BaseAdapter:
         self._rules_loaded_at = time.monotonic() - RULES_REFRESH_SECONDS + 60
 
     async def load_rules(self) -> dict[str, OrderRule]:
-        """Native symbol -> OrderRule, for the markets of this simulation's quote currency."""
+        """Native symbol -> OrderRule, for the markets of the quote currency."""
         return {}
 
     def rule(self, coin: str) -> OrderRule | None:
@@ -272,7 +266,7 @@ class BaseAdapter:
         return None
 
     def symbol_of(self, name: str) -> str:
-        """How this exchange writes the market of coin `name` in the simulation's currency."""
+        """How this exchange writes the market of coin `name`: BTCUSDT."""
         return f"{name}{self.suffix}"
 
     async def maybe_refresh_status(self) -> None:
@@ -455,8 +449,8 @@ class BaseAdapter:
 
     async def fetch_closes(self, coin: str, minutes: int, end: int | None = None) -> list[tuple[int, Decimal]]:
         """1-minute candles of `coin` covering the last `minutes` (one request): (candle start in
-        seconds, close), oldest first. Only the changes between closes are used, so the unit of the
-        price (Rial or Toman) does not matter. `end` (seconds): the `minutes` before that moment
+        seconds, close), oldest first. Only the changes between closes are used. `end` (seconds):
+        the `minutes` before that moment
         instead of before now (the replay's download of past candles)."""
         raise NotImplementedError
 
@@ -469,8 +463,7 @@ class BaseAdapter:
         pass
 
 
-def make_trades(exchange: str, symbol: str, rows: Iterable[tuple[Any, Any, datetime | None, str]],
-                price_divisor: Decimal = Decimal("1")) -> list[Trade]:
+def make_trades(exchange: str, symbol: str, rows: Iterable[tuple[Any, Any, datetime | None, str]]) -> list[Trade]:
     """Trades from (price, qty, exchange time, raw key) rows. Bad rows are skipped. Identical raw
     keys (same time, price and size) get a running number, so both count and stay stable."""
     out: list[Trade] = []
@@ -481,7 +474,7 @@ def make_trades(exchange: str, symbol: str, rows: Iterable[tuple[Any, Any, datet
             continue
         n = seen.get(raw, 0)
         seen[raw] = n + 1
-        out.append(Trade(exchange=exchange, symbol=symbol, price=p / price_divisor, qty=q, ts=ts,
+        out.append(Trade(exchange=exchange, symbol=symbol, price=p, qty=q, ts=ts,
                          key=f"{raw}#{n}" if n else raw))
     return out
 

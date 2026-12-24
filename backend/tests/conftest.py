@@ -64,7 +64,7 @@ def settings(tmp_path):
     return load_settings(p)
 
 
-def q(exchange, symbol, bid, ask, *, ts=T0, ccy="TMN", depth="1000000", bids=None, asks=None):
+def q(exchange, symbol, bid, ask, *, ts=T0, ccy="USDT", depth="1000000", bids=None, asks=None):
     """A quote; `bids` / `asks` = [(price, qty), ...] levels (default: one level of `depth`)."""
     D = lambda x: Decimal(str(x))  # noqa: E731
     bl = tuple((D(p), D(s)) for p, s in bids) if bids else ((D(bid), D(depth)),)

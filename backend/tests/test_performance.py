@@ -2,8 +2,8 @@
 from datetime import timedelta
 from decimal import Decimal as D
 
-from app.performance import (band, bucket_equity, drawdown, hourly_returns, performance, rate, round_trips,
-                             sharpe_sortino, trip_stats)
+from app.performance import (band, bucket_equity, daily_returns, drawdown, hourly_returns, performance, rate,
+                             round_trips, sharpe_sortino, streaks, trip_stats, underwater, value_at_risk, volatility)
 
 from .conftest import T0
 
@@ -94,7 +94,7 @@ def test_performance_score_from_fixed_numbers():
     totals = {"starting_capital": START, "equity": START + 150_000, "realized_pnl": D("150000"),
               "unrealized_pnl": D("0"), "fees_paid": D("240000")}
     # the profit fell 500,000 from its high of +200,000 on the way (equity 100.2M -> 99.7M); an
-    # older row from before the first fill (another simulation) is ignored
+    # older row from before the first fill is ignored
     eq = [(T0 - timedelta(days=3), D("-50000000")), (T0 + timedelta(hours=1), D("200000")),
           (T0 + timedelta(hours=2), D("-300000")), (T0 + timedelta(hours=3), D("150000"))]
     p = performance(fills, eq, totals, now)
@@ -115,6 +115,70 @@ def test_performance_score_from_fixed_numbers():
     assert p["score"] == (80 * 35 + 100 * 35 + dd_rating * 10) / 80 and p["band"] == "Strong"
     assert [g["ending"] for g in p["by_ending"]] == ["ask filled", "stop loss: sold at market"]
     assert p["by_exchange"][0]["exchange"] == "nobitex" and p["by_market"][0]["symbol"] == "BTC"
+    # the other return, risk and trade numbers of the same run
+    assert p["return_per_year_pct"] == D("54.75")                      # 0.15% a day x 365, after a full day
+    assert p["calmar"] == D("54.75") / p["max_drawdown_pct"] and p["recovery_factor"] == D("0.3")
+    assert p["longest_drawdown_hours"] == 23 == p["current_drawdown_hours"]    # under the high of hour 1 since
+    assert p["daily_returns"] == 1 and p["best_day_pct"] == D("0.15") == p["worst_day_pct"]
+    assert p["positive_days_pct"] == 100
+    assert p["volatility_year_pct"] is None and p["var_95_hour"] is None       # 3 finished hours: too few
+    assert p["round_trips_per_day"] == 12 and p["turnover_per_day_x"] == D("1.2015")
+    assert (p["max_win_streak"], p["max_loss_streak"]) == streaks(round_trips(fills)[0])
+    assert p["avg_exposure_pct"] is None and p["return_on_exposure_pct"] is None   # the store gave no exposure
+    p = performance(fills, eq, totals, now, (D("5000000"), D("10000000")))
+    assert (p["avg_exposure_pct"], p["max_exposure_pct"]) == (5, 10)
+    assert p["return_on_exposure_pct"] == 3                            # 150,000 on 5,000,000 held on average
+    # less than a day of trading is not put on a year
+    early = performance(fills, eq, totals, T0 + timedelta(hours=23))
+    assert early["return_per_year_pct"] is None and early["calmar"] is None and early["return_per_day_pct"] is not None
+
+
+def test_time_under_water():
+    at = lambda h, v: (T0 + timedelta(hours=h), D(v))      # noqa: E731
+    eq = [at(0, 100), at(1, 102), at(2, 101), at(4, 102), at(5, 103), at(6, 100), at(9, 101)]
+    u = underwater(eq, D(100))
+    assert u == {"longest_drawdown_hours": 4, "current_drawdown_hours": 4}      # under 103 since hour 5
+    u = underwater(eq[:5], D(100))
+    assert u == {"longest_drawdown_hours": 3, "current_drawdown_hours": 0}      # hour 1 to hour 4, then a new high
+    # never above the start: under water from the first point on; a flat line is not under water
+    assert underwater([at(0, 99), at(2, 99)], D(100))["current_drawdown_hours"] == 2
+    assert underwater([at(0, 100), at(5, 100)], D(100)) == {"longest_drawdown_hours": 0, "current_drawdown_hours": 0}
+    assert underwater([], D(100))["longest_drawdown_hours"] == 0
+
+
+def test_volatility_and_value_at_risk():
+    swing = [D("0.01"), D("-0.01")] * 6                                 # 12 hours, mean 0
+    assert volatility(swing[:11]) is None                               # too few
+    assert volatility(swing) == (D("0.0012") / 11).sqrt()
+    calm = [D("0.001")] * 19
+    assert value_at_risk(calm) == (None, None)                          # 19 hours: too few
+    assert value_at_risk(calm + [D("-0.02")]) == (D("0.02"), D("0.02"))  # the worst 5% of 20 hours = 1 hour
+    # 40 hours: the worst two. VaR is the milder of them, the shortfall their average
+    assert value_at_risk(calm * 2 + [D("-0.03"), D("-0.01")]) == (D("0.01"), D("0.02"))
+    assert value_at_risk(calm + [D("0.002")]) == (0, 0)                 # even the worst hours earned
+    p = performance([], [], {"starting_capital": D(600), "equity": D(600), "realized_pnl": D(0),
+                             "unrealized_pnl": D(0), "fees_paid": D(0)}, T0)
+    assert p["var_95_hour"] is None and p["volatility_hour_pct"] is None and p["round_trips_per_day"] is None
+
+
+def test_daily_returns_use_finished_days_only():
+    eq = [(T0, D(101)), (T0 + timedelta(hours=13), D(102)), (T0 + timedelta(hours=30), D(100))]
+    # T0 is 1 Jan 12:00: 1 Jan closed at 101, 2 Jan at 100 (its last point); 3 Jan is still running
+    assert daily_returns(eq, D(100), T0 + timedelta(hours=40)) == [D("0.01"), D(100) / D(101) - 1]
+    assert daily_returns(eq, D(100), T0 + timedelta(hours=5)) == []
+
+
+def test_streaks_and_the_extremes_of_the_round_trips():
+    trips = [{"result": D(r), "minutes": D(m), "bought_tmn": D(20), "forced": False}
+             for r, m in ((1, 5), (2, 10), (-3, 60), (1, 5), (1, 5), (4, 20), (-1, 30), (-2, 45), (0, 5), (-1, 15))]
+    assert streaks(trips) == (3, 2)                                     # a round trip at 0 ends both runs
+    assert streaks([]) == (0, 0)
+    s = trip_stats(trips)
+    assert (s["largest_win"], s["largest_loss"]) == (4, -3)
+    assert (s["avg_minutes"], s["max_minutes"], s["median_minutes"]) == (20, 60, D("12.5"))
+    assert s["bought"] == 200 and s["return_pct"] == 1                  # +2 on 200 bought
+    empty = trip_stats([])
+    assert empty["largest_win"] is None and empty["return_pct"] is None and empty["avg_minutes"] is None
 
 
 def test_losing_run_is_poor_and_too_little_data_gives_no_score():

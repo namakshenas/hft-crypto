@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copy the server's stored order books, trades and fills into backend/replay_data/ for the replay
-# tool (app/replay.py). Read-only on the server: three SELECTs in a read-only session.
+# tool (app/replay.py). Read-only on the server: three SELECTs in a read-only session, on the
+# app's database (POSTGRES_DB + "_usdt").
 #
 #   ./replay_export.sh root@1.2.3.4                 # project in ~/hft-crypto on the server
 #   ./replay_export.sh root@1.2.3.4 /root/apps/hft  # ... or where it is
@@ -24,7 +25,7 @@ echo "Exchanges: $EXCHANGES"
 
 export_table() {    # file, SELECT
     echo "  $1 ..."
-    echo "\\copy ($2) to stdout with csv header" | "${SSH[@]}" "cd '$DIR' && docker compose -f docker-compose.prod.yml exec -T db sh -c 'PGOPTIONS=\"-c default_transaction_read_only=on\" psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -q -v ON_ERROR_STOP=1' | gzip -c" > "$OUT/$1.tmp"
+    echo "\\copy ($2) to stdout with csv header" | "${SSH[@]}" "cd '$DIR' && docker compose -f docker-compose.prod.yml exec -T db sh -c 'PGOPTIONS=\"-c default_transaction_read_only=on\" psql -U \"\$POSTGRES_USER\" -d \"\${POSTGRES_DB}_usdt\" -q -v ON_ERROR_STOP=1' | gzip -c" > "$OUT/$1.tmp"
     gzip -t "$OUT/$1.tmp"
     mv "$OUT/$1.tmp" "$OUT/$1"
     echo "    $(gzip -dc "$OUT/$1" | wc -l | tr -d ' ') lines"

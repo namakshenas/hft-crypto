@@ -58,22 +58,21 @@ def test_login_flow(client):
     meta = client.get("/api/meta").json()
     assert meta["local_exchanges"] == ["nobitex", "wallex"]
     assert meta["coins"] == ["BTC", "ETH", "GRAM"]
-    assert meta["simulation"] == {"id": "tmn", "name": "Toman pairs", "quote_ccy": "TMN", "currency": "Toman"}
-    assert [x["id"] for x in meta["simulations"]] == ["tmn", "usdt"]
+    assert meta["quote_ccy"] == "USDT" and "simulation" not in meta and "simulations" not in meta
     mm, exs = meta["mm"], meta["exchanges"]     # Settings page (real config.yaml)
-    assert mm["order_size_tmn"] == "5000000" and mm["depth_levels"] == 20
-    assert mm["min_buy_tmn"] == "500000" and mm["learning_weight"] == "0.25"
+    assert mm["order_size_tmn"] == "20" and mm["depth_levels"] == 20
+    assert mm["min_buy_tmn"] == "10" and mm["learning_weight"] == "0.25"
     assert mm["max_exit_drop_pct"] == "0.5" and mm["adaptive_edge_max_pct"] == "0.3"
     assert mm["stop_loss_confirm_ticks"] == 2
     assert mm["stop_loss_pct"] == "2" and mm["hard_stop_loss_pct"] == "4"
     assert mm["proven_min_trips"] == "3" and mm["proven_min_memory_pct"] == "0"
     assert mm["min_price_move_pct"] == "0.2" and mm["price_move_window_minutes"] == 60
-    assert exs["nobitex"]["max_quoted_markets"] == 4 and exs["nobitex"]["own_max_quoted"] is True
+    assert exs["nobitex"]["max_quoted_markets"] == 1 and exs["nobitex"]["own_max_quoted"] is True
     assert {r["exchange"] for r in meta["fee_report"]} == set(meta["local_exchanges"])
     for k in ("international_exchanges", "quote_stablecoin", "strategy"):
         assert k not in meta                    # no arbitrage settings left
     assert client.get("/api/markets").status_code == 200
-    assert client.get("/api/portfolio").json()["totals"]["equity"] == "200000000"   # 4 locals x 100M (config.yaml)
+    assert client.get("/api/portfolio").json()["totals"]["equity"] == "600"   # 2 locals x 300 USDT (config.yaml)
     client.post("/api/auth/logout")
     assert client.get("/api/meta").status_code == 401
 
@@ -104,7 +103,7 @@ def test_paper_reset_needs_session_and_confirm(client):
     assert client.post("/api/paper/reset").status_code == 400
     assert client.post("/api/paper/reset", data={"confirm": "RESET"}).status_code == 400   # form post
     r = client.post("/api/paper/reset", json={"confirm": "RESET"})
-    assert r.status_code == 200 and r.json()["totals"]["equity"] == "200000000"   # 4 locals x 100M (config.yaml)
+    assert r.status_code == 200 and r.json()["totals"]["equity"] == "600"   # 2 locals x 300 USDT (config.yaml)
 
 
 def test_fills_export_downloads_an_xlsx(client):
@@ -124,5 +123,43 @@ def test_performance_needs_fills_before_it_gives_a_score(client):
     assert r.status_code == 200
     p = r.json()
     assert p["score"] is None and p["band"] is None and p["fills"] == 0
-    assert p["starting_capital"] == "200000000" and p["net_pnl"] == "0"
+    assert p["starting_capital"] == "600" and p["net_pnl"] == "0"
     assert [x["key"] for x in p["ratings"]] == ["return_per_day_pct", "profit_factor", "sharpe", "max_drawdown_pct"]
+
+
+def test_performance_shows_the_coin_held_and_survives_without_it(client):
+    """The share of the capital held in coin comes from the equity history. If that one query
+    fails, the page still gets everything else."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal as D
+
+    from app import api
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password"}).status_code == 200
+    store = api.collector().engine.store
+    t = datetime.now(timezone.utc) - timedelta(hours=2)
+    base = {"exchange": "wallex", "symbol": "BTC", "price": D("100"), "fee_tmn": D("0.02"), "liquidity": "maker",
+            "reason": "quote", "inv_cost_after": D("0")}
+    store.fills.extend([
+        {**base, "id": 1, "ts": t, "side": "buy", "qty": D("0.2"), "notional_tmn": D("20"), "realized_tmn": D("0"),
+         "inv_qty_after": D("0.2")},
+        {**base, "id": 2, "ts": t + timedelta(minutes=30), "side": "sell", "qty": D("0.2"), "notional_tmn": D("20.1"),
+         "realized_tmn": D("0.06"), "inv_qty_after": D("0")}])
+    # (ts, equity, realized, unrealized, fees, coin held at cost): 20 held for one tick, then none
+    store.snapshots.extend([(t + timedelta(minutes=1), D("600"), D("0"), D("0"), D("0.02"), D("20")),
+                            (t + timedelta(minutes=31), D("600.06"), D("0.06"), D("0"), D("0.04"), D("0"))])
+    try:
+        p = client.get("/api/performance").json()
+        assert p["avg_exposure"] == "10" and p["max_exposure"] == "20"
+        assert p["max_exposure_pct"].startswith("3.3333")                       # 20 of the 600
+        assert p["round_trips"]["count"] == 1 and p["round_trips"]["largest_win"] == "0.06"
+        assert p["max_win_streak"] == 1 and p["var_95_hour"] is None            # too few hours for a value at risk
+
+        async def broken(since):
+            raise RuntimeError("no such column")
+        store.load_exposure = broken
+        r = client.get("/api/performance")
+        assert r.status_code == 200 and r.json()["avg_exposure"] is None and r.json()["round_trips"]["count"] == 1
+    finally:
+        store.__dict__.pop("load_exposure", None)
+        store.fills.clear()
+        store.snapshots.clear()

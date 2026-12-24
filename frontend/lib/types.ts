@@ -2,9 +2,7 @@
 export type Dec = string;
 
 export interface Meta {
-  simulation: { id: string; name: string; quote_ccy: string; currency: string };   // the one this data is from
-  simulations: { id: string; name: string; quote: string }[];                      // all of them, the first is the default
-  tick_offset_seconds: number;
+  quote_ccy: string;               // the currency every market is quoted in: USDT
   local_exchanges: string[];
   coins: string[];
   fetch_interval_seconds: number;
@@ -235,6 +233,12 @@ export interface TripStats {
   payoff_ratio: Dec | null;
   expectancy: Dec | null;
   median_minutes: Dec | null;
+  avg_minutes: Dec | null;
+  max_minutes: Dec | null;
+  largest_win: Dec | null;
+  largest_loss: Dec | null;
+  bought: Dec;
+  return_pct: Dec | null;
   forced: number;
 }
 
@@ -274,6 +278,26 @@ export interface Performance {
   peak_equity: Dec;
   current_drawdown_tmn: Dec;
   current_drawdown_pct: Dec;
+  longest_drawdown_hours: Dec;
+  current_drawdown_hours: Dec;
+  return_per_year_pct: Dec | null;
+  calmar: Dec | null;
+  recovery_factor: Dec | null;
+  volatility_hour_pct: Dec | null;
+  volatility_year_pct: Dec | null;
+  var_95_hour_pct: Dec | null;
+  var_95_hour: Dec | null;
+  shortfall_95_hour_pct: Dec | null;
+  shortfall_95_hour: Dec | null;
+  daily_returns: number;
+  best_day_pct: Dec | null;
+  worst_day_pct: Dec | null;
+  positive_days_pct: Dec | null;
+  avg_exposure: Dec | null;
+  max_exposure: Dec | null;
+  avg_exposure_pct: Dec | null;
+  max_exposure_pct: Dec | null;
+  return_on_exposure_pct: Dec | null;
   sharpe: Dec | null;
   sortino: Dec | null;
   hourly_returns: number;
@@ -284,6 +308,10 @@ export interface Performance {
   no_losing_round_trips: boolean;
   round_trips: TripStats;
   open_round_trips: number;
+  round_trips_per_day: Dec | null;
+  max_win_streak: number;
+  max_loss_streak: number;
+  turnover_per_day_x: Dec | null;
   fills: number;
   bought_tmn: Dec;
   sold_tmn: Dec;
@@ -293,5 +321,5 @@ export interface Performance {
   by_ending: (TripStats & { ending: string })[];
   by_exchange: (TripStats & { exchange: string })[];
   by_market: (TripStats & { exchange: string; symbol: string })[];
-  needs: { hourly_returns: number; round_trips: number };
+  needs: { hourly_returns: number; round_trips: number; var_hours: number; year_hours: Dec };
 }

@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { Fill, Meta, Snapshot } from "@/lib/types";
-import { ccy, price, setCurrency, titleCase, money } from "@/lib/format";
+import { ccy, price, titleCase, money } from "@/lib/format";
 
 type Conn = "connecting" | "live" | "reconnecting";
 
@@ -36,11 +36,6 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     toLogin();
     throw new Error("Not authenticated");
   }
-  if (res.status === 409) {     // the chosen simulation is not run by this server: choose again
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    window.location.assign("/select");
-    throw new Error("Unknown simulation");
-  }
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
 }
@@ -72,10 +67,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       source.addEventListener("open", () => {
         setConn("live");
         // also after a reconnect: a restarted backend may run with other settings
-        apiFetch<Meta>("/api/meta").then((m) => {
-          setCurrency(m.simulation?.quote_ccy);     // before any page formats an amount
-          setMeta(m);
-        }).catch(() => {});
+        apiFetch<Meta>("/api/meta").then(setMeta).catch(() => {});
       });
       source.addEventListener("clock", (e) => {
         const server = new Date(JSON.parse((e as MessageEvent).data).now).getTime();

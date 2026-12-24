@@ -75,8 +75,7 @@ def validate_fees() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_fees()
-    log.info("Simulation %r (%s): every market is <coin>/%s", settings.simulation, settings.simulation_name,
-             settings.quote_ccy)
+    log.info("Every market is <coin>/%s", settings.quote_ccy)
     db = None
     if settings.database_url.startswith("memory"):
         log.warning("DATABASE_URL=memory: nothing is persisted (development only)")
@@ -124,7 +123,6 @@ async def health():
     c = state.get("collector")
     db_ok = await db.ping() if db else None
     return {"status": "ok" if db_ok is not False else "degraded", "db": db_ok,
-            "simulation": settings.simulation,
             "last_tick_at": c.last_tick_at.isoformat() if c and c.last_tick_at else None}
 
 
@@ -166,11 +164,7 @@ async def meta():
     s = settings
     names = c.local_names or available_local_exchanges(s)
     return json_response({
-        # This backend's simulation, and all of them (each one is a backend of its own).
-        "simulation": {"id": s.simulation, "name": s.simulation_name, "quote_ccy": s.quote_ccy,
-                       "currency": s.currency},
-        "simulations": [{"id": k, **v} for k, v in s.simulations.items()],
-        "tick_offset_seconds": s.tick_offset_seconds,
+        "quote_ccy": s.quote_ccy,
         "local_exchanges": names,
         "coins": s.coins,
         "fetch_interval_seconds": s.fetch_interval_seconds,
@@ -248,7 +242,13 @@ async def performance_view():
     now = datetime.now(timezone.utc)
     fills = await engine.store.load_fills()
     pnl = await engine.store.load_pnl(fills[0]["ts"], EQUITY_BUCKET_MINUTES) if fills else []
-    result = await asyncio.to_thread(performance, fills, pnl, engine.totals(now), now)
+    exposure = None
+    if fills:
+        try:        # two numbers of the page: without them the rest is still shown
+            exposure = await engine.store.load_exposure(fills[0]["ts"])
+        except Exception:
+            log.exception("Performance: the coin-held history could not be read")
+    result = await asyncio.to_thread(performance, fills, pnl, engine.totals(now), now, exposure)
     return json_response(result)
 
 
@@ -259,7 +259,7 @@ async def fills_export(tz_offset_minutes: int = 0):
     minutes = clamp_offset(tz_offset_minutes)
     rows = await collector().engine.store.load_fills()
     body = await asyncio.to_thread(fills_xlsx, rows, minutes, settings.quote_ccy)
-    name = fills_filename(datetime.now(timezone.utc), minutes, settings.simulation)
+    name = fills_filename(datetime.now(timezone.utc), minutes)
     return Response(
         content=body,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

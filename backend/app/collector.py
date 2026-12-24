@@ -161,13 +161,11 @@ class Collector:
             await self._client.aclose()
 
     def until_next_tick(self, now: float | None = None) -> float:
-        """Seconds until this simulation's next tick. Ticks sit on the clock: every
-        `fetch_interval_seconds`, `tick_offset_seconds` after the round time (:00, :10, ... or
-        :05, :15, ...). So two simulations' requests to the same exchanges always fall between
-        each other, however long each process took to start and however long it has run."""
+        """Seconds until the next tick. Ticks sit on the clock: every `fetch_interval_seconds`
+        from the round time (:00, :10, ...), whenever the process started."""
         interval = self.s.fetch_interval_seconds
         now = time.time() if now is None else now
-        return interval - ((now - self.s.tick_offset_seconds) % interval)
+        return interval - (now % interval)
 
     async def _run(self) -> None:
         await asyncio.sleep(self.until_next_tick())

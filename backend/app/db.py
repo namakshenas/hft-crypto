@@ -37,7 +37,7 @@ class Database:
                 self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=10, command_timeout=30)
                 break
             except asyncpg.InvalidCatalogNameError:
-                # A simulation's own database (arb_usdt) does not exist on its first start.
+                # The app's database (arb_usdt) does not exist on its first start.
                 await self.create_database()
             except (OSError, asyncpg.PostgresError) as exc:
                 last = exc
@@ -49,7 +49,7 @@ class Database:
 
     async def create_database(self) -> None:
         """Create this DSN's database on the same server (asked from its `postgres` database).
-        Nothing else is touched: the other simulation's database is a different one."""
+        Nothing else is touched."""
         name = urlsplit(self.dsn).path.lstrip("/")
         if not re.fullmatch(r"[A-Za-z0-9_]+", name):
             raise RuntimeError(f"Database name {name!r} can't be created automatically")
@@ -150,6 +150,16 @@ class Database:
                 timedelta(minutes=bucket_minutes), since,
             )
         return [(r["bucket"], r["pnl"]) for r in rows]
+
+    async def load_exposure(self, since: datetime) -> tuple[Decimal, Decimal] | None:
+        """(average, highest) coin held at cost over the ticks from `since` on."""
+        async with self.pool.acquire() as con:
+            row = await con.fetchrow(
+                "SELECT avg(used_margin_tmn) AS avg_held, max(used_margin_tmn) AS max_held"
+                " FROM equity_snapshots WHERE ts >= $1",
+                since,
+            )
+        return (row["avg_held"], row["max_held"]) if row and row["avg_held"] is not None else None
 
     async def reset(self) -> None:
         """Delete all paper-trading data (fills + equity snapshots). Market data is kept."""
